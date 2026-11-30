@@ -411,10 +411,7 @@ class ViewLensPopup {
         VL._liveVideos,
         dateKey,
         d.view.excludedReasons,
-        {
-          correctedTitles: d.view.correctedTitles,
-          fetchedTitles: VL._fetchedTitles,
-        },
+        { correctedTitles: d.view.correctedTitles },
         VL._dayVideos?.[dateKey],
       );
       VL.today = d;

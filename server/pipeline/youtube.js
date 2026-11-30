@@ -13,6 +13,34 @@ const CHANNELS_API_URL = "https://www.googleapis.com/youtube/v3/channels";
 const BATCH_SIZE = 50;
 const TIMEOUT_MS = 10000;
 
+// 같은 조회 주소에서 서로 다른 요청이 이만큼 실패하면 그 조회를 PAUSE_MS 동안 쉰다.
+// 세션이 1분마다 다시 와도 호출이 참여자 수만큼 늘지 않게 한다. 2분이면 30분에 실패 로그가 5번 넘게 남아 알림은 그대로 온다
+// 채널 조회가 쉬어도 영상 조회는 계속해, 이미 있는 채널의 영상과 분야는 저장된다
+const FAILURES_TO_PAUSE = 3;
+const PAUSE_MS = 2 * 60 * 1000;
+
+// 아래 둘 다 조회 주소(영상·채널)별이고 프로세스 메모리에만 둔다. 재시작하면 처음부터 다시 센다
+// 조회 주소 → 쉬기가 끝나는 시각(ms)
+const pausedUntil = new Map();
+// 조회 주소 → 마지막 성공 뒤 실패한 id 묶음. 같은 세션이 되풀이한 실패는 한 번으로 센다
+const failedSinceSuccess = new Map();
+
+/**
+ * 실패한 요청을 기록하고, 그 주소에서 서로 다른 요청 실패가 FAILURES_TO_PAUSE개면 그 주소를 쉬게 한다.
+ * 쉬고 난 뒤 첫 요청도 실패하면 기록이 그대로라 바로 다시 쉰다.
+ * @param {string} url - 조회 주소
+ * @param {URLSearchParams} params - 요청 파라미터(id로 요청을 구분한다)
+ * @returns {void}
+ */
+function recordFailure(url, params) {
+  const failed = failedSinceSuccess.get(url) ?? new Set();
+  if (failed.size < FAILURES_TO_PAUSE) failed.add(params.get("id"));
+  failedSinceSuccess.set(url, failed);
+  if (failed.size >= FAILURES_TO_PAUSE) {
+    pausedUntil.set(url, Date.now() + PAUSE_MS);
+  }
+}
+
 /**
  * 배열을 지정한 크기 단위로 나눈다.
  * @param {Array} arr - 나눌 배열
@@ -69,11 +97,14 @@ function normalizeTopicCategories(topicCategories) {
 /**
  * 지정한 URL에 타임아웃을 두고 GET 요청을 보내 JSON 응답을 반환한다.
  * 네트워크 오류·타임아웃·비정상 응답 상태는 모두 null로 흡수한다.
+ * 이 주소가 쉬는 중이면 묻지 않고 null을 돌려준다.
  * @param {string} url - 요청할 API 엔드포인트
  * @param {URLSearchParams} params - 쿼리 파라미터
- * @returns {Promise<Object|null>} 파싱된 JSON 응답, 실패 시 null
+ * @returns {Promise<Object|null>} 파싱된 JSON 응답, 실패·쉬는 중이면 null
  */
 async function fetchJson(url, params) {
+  // 로그를 남기지 않아 알림은 실제로 실패한 호출만 센다
+  if (Date.now() < (pausedUntil.get(url) ?? 0)) return null;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
@@ -82,11 +113,15 @@ async function fetchJson(url, params) {
     });
     if (!response.ok) {
       console.warn(`[youtube] API 오류: ${response.status}`);
+      recordFailure(url, params);
       return null;
     }
-    return await response.json();
+    const data = await response.json();
+    failedSinceSuccess.delete(url);
+    return data;
   } catch (error) {
     console.warn("[youtube] 네트워크 오류:", oneLine(error.message));
+    recordFailure(url, params);
     return null;
   } finally {
     clearTimeout(timeoutId);
