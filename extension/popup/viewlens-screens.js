@@ -617,12 +617,19 @@ function screenControlHome(day, stats = {}) {
         }
       </p>
       ${
-        // 베이스라인 중인 EXP에게만 보여주는 한 줄 — CON은 종료 후 일괄 제공이라
+        // 베이스라인 중인 EXP에게만 보여주는 한 줄과 알림 테스트 버튼 — CON은 종료 후 일괄 제공이라
         // "언제부터 분석을 받는지"라는 개념 자체가 없어 stats.baselineDaysLeft가 null로 온다.
+        // 베이스라인이 끝나면 피드백 화면으로 바뀌어 버튼도 함께 사라진다
         stats.baselineDaysLeft != null
           ? `<p style="margin:8px auto 0;max-width:250px;font-size:var(--vl-fs-3);line-height:1.6;color:var(--vl-accent);font-weight:600;text-wrap:pretty">
         ${stats.baselineDaysLeft}일 뒤부터 나만의 시청 분석을 받아볼 수 있어요.
-      </p>`
+      </p>
+      <button id="vl-setup-notification-btn" class="vl-press" style="margin-top:12px;padding:3px 10px;border:none;border-radius:6px;background:var(--vl-card-2);cursor:pointer;font-family:inherit;font-size:var(--vl-fs-2);font-weight:600;color:var(--vl-ink-2);line-height:1.7">알림 테스트</button>
+      ${
+        stats.setupNotificationMsg
+          ? `<p id="vl-setup-notification-msg" role="status" style="margin:6px auto 0;max-width:250px;font-size:var(--vl-fs-2);line-height:1.5;color:var(--vl-ink-3);text-wrap:pretty;word-break:keep-all">${vlEscapeHtml(stats.setupNotificationMsg)}</p>`
+          : ""
+      }`
           : ""
       }
     `,

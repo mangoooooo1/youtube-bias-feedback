@@ -61,6 +61,7 @@ function createChromeMock() {
       onMessage: { addListener: vi.fn() },
       onStartup: { addListener: vi.fn() },
       onInstalled: { addListener: vi.fn() },
+      getContexts: vi.fn(async () => []),
       getURL: (p) => `chrome-extension://fake/${p}`,
       getManifest: () => ({
         version: "2.4.1",
@@ -80,6 +81,12 @@ function createChromeMock() {
     },
     action: {
       setIcon: vi.fn(),
+      openPopup: vi.fn(async () => {}),
+    },
+    windows: {
+      getLastFocused: vi.fn(async () => ({ id: 1, state: "normal" })),
+      update: vi.fn(async () => ({})),
+      create: vi.fn(async () => ({ id: 2 })),
     },
   };
 }
@@ -3484,7 +3491,8 @@ describe("참여 기간 종료 — 전송 기간이 끝나면 서버 요청을 �
 
     await mod.handleNotificationOpen("viewlens-participation-ended");
 
-    expect(global.chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(global.chrome.action.openPopup).toHaveBeenCalledTimes(1);
+    expect(global.chrome.tabs.create).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
@@ -4064,6 +4072,272 @@ describe("처치 노출 기록 재시도 — 알림 클릭 열람", () => {
       "/api/sessions/s1/feedback-viewed",
     ]);
     warn.mockRestore();
+  });
+});
+
+// 알림을 누르면 탭이 아니라 툴바 팝업으로 연다. 탭은 다른 곳을 눌러도 닫히지 않아 화면이 늘어나 보이고 사용 기록도 흐트러진다
+describe("알림 클릭 — 툴바 팝업으로 열기", () => {
+  const BASE = {
+    anonymousId: "a1",
+    group: "EXP",
+    participantCode: "QWE-AB23",
+    installDate: ACTIVE_INSTALL_DATE,
+    participantSynced: true,
+    participantToken: "tok",
+  };
+  const POPUP_URL = "chrome-extension://fake/popup/popup.html";
+
+  async function loadBackground() {
+    global.chrome = createChromeMock();
+    global.chrome.tabs.create = vi.fn();
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: null }),
+    }));
+    await global.chrome.storage.local.set(BASE);
+    vi.resetModules();
+    return import("../background.js");
+  }
+
+  it("마지막으로 쓰던 크롬 창을 앞으로 가져와 그 창에서 툴바 팝업을 열고, 탭은 열지 않는다", async () => {
+    const mod = await loadBackground();
+    global.chrome.windows.getLastFocused.mockResolvedValue({
+      id: 7,
+      state: "normal",
+    });
+
+    await mod.handleNotificationOpen("s1");
+
+    expect(global.chrome.windows.update).toHaveBeenCalledWith(7, {
+      focused: true,
+    });
+    expect(global.chrome.action.openPopup).toHaveBeenCalledWith({
+      windowId: 7,
+    });
+    expect(global.chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("최소화된 창이면 되살려 앞으로 가져온 뒤 팝업을 연다", async () => {
+    const mod = await loadBackground();
+    global.chrome.windows.getLastFocused.mockResolvedValue({
+      id: 7,
+      state: "minimized",
+    });
+
+    await mod.handleNotificationOpen("s1");
+
+    expect(global.chrome.windows.update).toHaveBeenCalledWith(7, {
+      focused: true,
+      state: "normal",
+    });
+    expect(global.chrome.action.openPopup).toHaveBeenCalledWith({
+      windowId: 7,
+    });
+  });
+
+  it("크롬 창이 하나도 없으면 새 창을 연 뒤 그 창에서 팝업을 연다", async () => {
+    const mod = await loadBackground();
+    global.chrome.windows.getLastFocused.mockRejectedValue(
+      new Error("No last-focused window"),
+    );
+    global.chrome.windows.create.mockResolvedValue({ id: 9 });
+
+    await mod.handleNotificationOpen("s1");
+
+    expect(global.chrome.windows.create).toHaveBeenCalledWith({
+      focused: true,
+    });
+    expect(global.chrome.action.openPopup).toHaveBeenCalledWith({
+      windowId: 9,
+    });
+    expect(global.chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("팝업을 열 수 없으면 지금처럼 탭으로 연다", async () => {
+    const mod = await loadBackground();
+    global.chrome.action.openPopup.mockRejectedValue(
+      new Error("Could not find an active browser window."),
+    );
+
+    await mod.handleNotificationOpen("s1");
+
+    expect(global.chrome.tabs.create).toHaveBeenCalledWith({ url: POPUP_URL });
+  });
+
+  // 팝업이 열려 있으면 크롬이 새로 열기를 거절한다("Failed to open popup.")
+  const popupOpen = [{ contextType: "POPUP" }];
+  const refused = () => new Error("Failed to open popup.");
+  async function clickAndWait(mod, ms) {
+    const done = mod.handleNotificationOpen("s1");
+    await vi.advanceTimersByTimeAsync(ms);
+    await done;
+  }
+
+  it("팝업이 열린 채 누르면, 팝업이 닫힌 뒤 다시 열고 탭은 열지 않는다", async () => {
+    const mod = await loadBackground();
+    global.chrome.action.openPopup
+      .mockRejectedValueOnce(refused())
+      .mockResolvedValue(undefined);
+    global.chrome.runtime.getContexts
+      .mockResolvedValueOnce(popupOpen)
+      .mockResolvedValue([]);
+
+    await clickAndWait(mod, 1000);
+
+    expect(global.chrome.action.openPopup).toHaveBeenCalledTimes(2);
+    expect(global.chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("팝업이 1초 넘게 열려 있으면 이미 보이는 것이라 다시 열지도, 탭을 열지도 않는다", async () => {
+    const mod = await loadBackground();
+    global.chrome.action.openPopup.mockRejectedValue(refused());
+    global.chrome.runtime.getContexts.mockResolvedValue(popupOpen);
+
+    await clickAndWait(mod, 1500);
+
+    expect(global.chrome.action.openPopup).toHaveBeenCalledTimes(1);
+    expect(global.chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("열린 팝업이 없는데 다시 열기도 실패하면 탭으로 연다", async () => {
+    const mod = await loadBackground();
+    global.chrome.action.openPopup.mockRejectedValue(refused());
+
+    await clickAndWait(mod, 1000);
+
+    expect(global.chrome.action.openPopup).toHaveBeenCalledTimes(2);
+    expect(global.chrome.tabs.create).toHaveBeenCalledWith({ url: POPUP_URL });
+  });
+
+  it("팝업으로 열어도 알림 클릭 열람 기록은 그대로 보낸다", async () => {
+    const mod = await loadBackground();
+
+    await mod.handleNotificationOpen("s1");
+
+    const viewed = global.fetch.mock.calls
+      .map(([url]) => new URL(url).pathname)
+      .filter((p) => p.endsWith("/feedback-viewed"));
+    expect(viewed).toEqual(["/api/sessions/s1/feedback-viewed"]);
+  });
+});
+
+// 실험군은 베이스라인 동안 알림을 받지 않아, 등록할 때 알림이 실제로 오는지 시험한다. 대조군은 연구자가 따로 연락한다
+describe("등록 확인 알림 — 실험군만 받는다", () => {
+  const SETUP_ID = "viewlens-setup-check";
+  const BASE = {
+    anonymousId: "a1",
+    participantCode: "QWE-AB23",
+    installDate: new Date(FIXED_NOW).toISOString(),
+    participantSynced: true,
+    participantToken: "tok",
+  };
+
+  async function loadBackground(group) {
+    global.chrome = createChromeMock();
+    global.chrome.tabs.create = vi.fn();
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: null }),
+    }));
+    await global.chrome.storage.local.set({ ...BASE, group });
+    vi.resetModules();
+    return import("../background.js");
+  }
+
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(0);
+  };
+  const askSetup = async () => {
+    const sendResponse = vi.fn();
+    const listener =
+      global.chrome.runtime.onMessage.addListener.mock.calls[0][0];
+    const keepsChannelOpen = listener(
+      { type: "send-setup-notification" },
+      {},
+      sendResponse,
+    );
+    await flush();
+    return { keepsChannelOpen, sendResponse };
+  };
+
+  it.each(["EXP", "TEST-EXP"])(
+    "%s가 맡기면 확인 알림을 띄우고 띄웠다고 답한다",
+    async (group) => {
+      await loadBackground(group);
+
+      const { keepsChannelOpen, sendResponse } = await askSetup();
+
+      expect(keepsChannelOpen).toBe(true);
+      expect(global.chrome.notifications.create).toHaveBeenCalledWith(
+        SETUP_ID,
+        expect.objectContaining({
+          title: "ViewLens",
+          message: expect.stringContaining("알림이 잘 도착했어요"),
+        }),
+      );
+      expect(sendResponse).toHaveBeenCalledWith({ sent: true });
+    },
+  );
+
+  it.each(["CON", "TEST-CON"])(
+    "%s가 맡기면 알림을 띄우지 않고 띄우지 않았다고 답한다",
+    async (group) => {
+      await loadBackground(group);
+
+      const { sendResponse } = await askSetup();
+
+      expect(global.chrome.notifications.create).not.toHaveBeenCalled();
+      expect(sendResponse).toHaveBeenCalledWith({ sent: false });
+    },
+  );
+
+  // 같은 id의 알림이 남아 있으면 운영체제가 다시 띄우지 않고 조용히 바꿀 수 있다
+  it("다시 맡기면 남은 확인 알림을 지운 뒤 새로 띄운다", async () => {
+    await loadBackground("EXP");
+
+    await askSetup();
+    await askSetup();
+
+    const { clear, create } = global.chrome.notifications;
+    expect(create).toHaveBeenCalledTimes(2);
+    const clearOrders = clear.mock.calls
+      .map(([id], i) =>
+        id === SETUP_ID ? clear.mock.invocationCallOrder[i] : null,
+      )
+      .filter((n) => n != null);
+    expect(clearOrders).toHaveLength(2);
+    create.mock.invocationCallOrder.forEach((createdAt, i) => {
+      expect(clearOrders[i]).toBeLessThan(createdAt);
+    });
+  });
+
+  it("알림을 띄우지 못하면 띄우지 않았다고 답한다", async () => {
+    await loadBackground("EXP");
+    global.chrome.notifications.create.mockRejectedValue(
+      new Error("notification failed"),
+    );
+
+    const { sendResponse } = await askSetup();
+
+    expect(sendResponse).toHaveBeenCalledWith({ sent: false });
+  });
+
+  it("확인 알림을 누르면 팝업만 열고 피드백 열람 기록·아이콘 점은 건드리지 않는다", async () => {
+    const mod = await loadBackground("EXP");
+
+    await mod.handleNotificationOpen(SETUP_ID);
+    await flush();
+
+    expect(global.chrome.action.openPopup).toHaveBeenCalledTimes(1);
+    expect(global.chrome.action.setIcon).not.toHaveBeenCalled();
+    const paths = global.fetch.mock.calls.map(([url]) => new URL(url).pathname);
+    expect(paths.filter((p) => p.endsWith("/feedback-viewed"))).toEqual([]);
+    const { pendingExposureEvents } = await global.chrome.storage.local.get(
+      "pendingExposureEvents",
+    );
+    expect(pendingExposureEvents ?? []).toEqual([]);
   });
 });
 

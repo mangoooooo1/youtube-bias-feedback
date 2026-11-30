@@ -797,6 +797,21 @@ async function handOffExposureEvent(event) {
   }
 }
 
+/**
+ * 알림이 실제로 오는지 시험하는 알림을 background에 맡긴다. 띄울지는 background가 집단을 보고 정한다.
+ * @returns {Promise<boolean>} 띄웠으면 true
+ */
+async function requestSetupNotification() {
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "send-setup-notification",
+    });
+    return response?.sent === true;
+  } catch {
+    return false;
+  }
+}
+
 // 서버에 feedbackConfirmedAt 기록 — 실패해도 로컬 확인 상태(위)는 이미 반영돼 있어
 // 사용자 경험에는 영향 없다. background에 맡기지 못했을 때만 한 번 직접 보낸다.
 async function postFeedbackConfirmed(sessionId) {
@@ -1311,6 +1326,7 @@ async function boot() {
         console.warn("[popup] 날짜별 영상 목록 반영 오류:", error.message);
       });
   };
+  VL._sendSetupNotification = requestSetupNotification;
   // 서버 집계가 도착하면(또는 실패가 확정되면) 그래프·상태 문구를 다시 그린다
   initialSummaryLoad.then((changed) => {
     if (changed) popup.render();
@@ -1366,6 +1382,8 @@ async function boot() {
           installDate: recovered.installDate,
           participantSynced: true,
         });
+        // 다시 불러오면 응답을 받을 수 없어 끝날 때까지 기다린다
+        await requestSetupNotification();
         // 연구자 모드 리셋과 동일하게 boot() 전체를 다시 태워 새 값으로 재계산한다.
         window.location.reload();
         return;
@@ -1384,6 +1402,8 @@ async function boot() {
           installDate,
           participantSynced: false,
         });
+        // 알림은 서버 등록과 상관없다. 집단을 방금 저장해 background가 읽을 수 있다
+        requestSetupNotification();
 
         await syncParticipant(serverUrl, {
           anonymousId,

@@ -170,6 +170,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(() => sendResponse(null));
     return true;
   }
+  // 팝업이 등록 직후와 알림 테스트 버튼에서 맡긴다. 띄울지는 집단을 보고 여기서 정한다
+  if (message?.type === "send-setup-notification") {
+    sendSetupNotification()
+      .then((sent) => sendResponse({ sent }))
+      .catch(() => sendResponse({ sent: false }));
+    return true;
+  }
   if (message?.type !== "client-error") return;
   reportClientError(message.code, message.where);
 });
@@ -291,24 +298,99 @@ async function notifyParticipationEndedOnce() {
   });
 }
 
+const SETUP_NOTIFICATION_ID = "viewlens-setup-check";
+
+/**
+ * 알림이 실제로 오는지 시험하는 알림을 띄운다. 실험군만 받는다(대조군은 연구자가 따로 연락한다).
+ * @returns {Promise<boolean>} 띄웠으면 true
+ */
+async function sendSetupNotification() {
+  const group = (await getOnboarding())?.group;
+  if (!FEEDBACK_ELIGIBLE_GROUPS.has(group)) return false;
+  // 같은 id가 남아 있으면 운영체제가 다시 띄우지 않고 조용히 바꿀 수 있다
+  await chrome.notifications.clear(SETUP_NOTIFICATION_ID);
+  await chrome.notifications.create(SETUP_NOTIFICATION_ID, {
+    type: "basic",
+    iconUrl: chrome.runtime.getURL("assets/icons/icon128.png"),
+    title: "ViewLens",
+    message: "알림이 잘 도착했어요. 이 알림이 보였다면 알림 설정이 끝났어요.",
+  });
+  return true;
+}
+
+// 세션이 아닌 알림이라 열람 기록 대상이 없다
+const NON_SESSION_NOTIFICATION_IDS = new Set([
+  PARTICIPATION_ENDED_NOTIFICATION_ID,
+  SETUP_NOTIFICATION_ID,
+]);
+
 // 알림 본문/버튼 클릭 모두 같은 동작 — notificationId가 곧 sessionId이므로 별도 매핑 없이 역추적한다.
 chrome.notifications.onButtonClicked.addListener(handleNotificationOpen);
 chrome.notifications.onClicked.addListener(handleNotificationOpen);
 
+const POPUP_CLOSE_WAIT_MS = 1000;
+const POPUP_CLOSE_POLL_MS = 100;
+
+/**
+ * 열린 팝업이 닫힐 때까지 잠깐 기다린다.
+ * @returns {Promise<boolean>} 닫혔으면 true, 기다리는 동안 닫히지 않았으면 false
+ */
+async function waitForPopupClosed() {
+  const deadline = Date.now() + POPUP_CLOSE_WAIT_MS;
+  for (;;) {
+    const popups = await chrome.runtime.getContexts({
+      contextTypes: ["POPUP"],
+    });
+    if (popups.length === 0) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, POPUP_CLOSE_POLL_MS));
+  }
+}
+
+/**
+ * 알림에서 연구 화면을 연다. 크롬 창을 앞으로 가져와 그 창에서 툴바 팝업을 열고, 창이 없으면 새로 연다.
+ * 탭은 다른 곳을 눌러도 닫히지 않아 화면이 늘어나 보이고 팝업 사용 기록도 흐트러져, 팝업을 열 수 없을 때만 쓴다.
+ * @returns {Promise<void>}
+ */
+async function openPopupFromNotification() {
+  try {
+    const win = await chrome.windows
+      .getLastFocused({ windowTypes: ["normal"] })
+      .catch(() => null);
+    let windowId;
+    if (win) {
+      const update = { focused: true };
+      if (win.state === "minimized") update.state = "normal";
+      await chrome.windows.update(win.id, update);
+      windowId = win.id;
+    } else {
+      windowId = (await chrome.windows.create({ focused: true })).id;
+    }
+    try {
+      await chrome.action.openPopup({ windowId });
+    } catch {
+      // 팝업이 열려 있으면 크롬이 거절한다. 닫히면 다시 열고, 계속 열려 있으면 이미 보이는 것이라 둔다
+      if (!(await waitForPopupClosed())) return;
+      await chrome.action.openPopup({ windowId });
+    }
+  } catch {
+    chrome.tabs.create({ url: chrome.runtime.getURL("popup/popup.html") });
+  }
+}
+
 /**
  * 알림 클릭 시 팝업을 열고 아이콘 점을 지운 뒤 열람을 서버에 기록한다.
- * @param {string} sessionId - 알림 id(=sessionId, 참여 종료 알림은 예외)
+ * @param {string} sessionId - 알림 id(=sessionId, 참여 종료·등록 확인 알림은 예외)
  * @returns {Promise<void>}
  */
 export async function handleNotificationOpen(sessionId) {
   chrome.notifications.clear(sessionId);
-  // 참여 종료 알림은 세션이 아니라 열람 기록 대상이 없다
-  if (sessionId === PARTICIPATION_ENDED_NOTIFICATION_ID) {
-    chrome.tabs.create({ url: chrome.runtime.getURL("popup/popup.html") });
+  if (NON_SESSION_NOTIFICATION_IDS.has(sessionId)) {
+    await openPopupFromNotification();
     return;
   }
   clearUnviewedIconDot();
-  chrome.tabs.create({ url: chrome.runtime.getURL("popup/popup.html") });
+  await openPopupFromNotification();
   // 알림 클릭은 "실제 열람 시작" 신호다. 알림을 거치지 않고 팝업만 연 경우는 기록하지 않는다
   if (await queueExposureEvent({ kind: "feedback_viewed", sessionId })) {
     await retryExposureEvents();
