@@ -61,6 +61,7 @@ function createChromeMock() {
       onMessage: { addListener: vi.fn() },
       onStartup: { addListener: vi.fn() },
       onInstalled: { addListener: vi.fn() },
+      getContexts: vi.fn(async () => []),
       getURL: (p) => `chrome-extension://fake/${p}`,
       getManifest: () => ({
         version: "2.4.1",
@@ -4161,6 +4162,51 @@ describe("알림 클릭 — 툴바 팝업으로 열기", () => {
 
     await mod.handleNotificationOpen("s1");
 
+    expect(global.chrome.tabs.create).toHaveBeenCalledWith({ url: POPUP_URL });
+  });
+
+  // 팝업이 열려 있으면 크롬이 새로 열기를 거절한다("Failed to open popup.")
+  const popupOpen = [{ contextType: "POPUP" }];
+  const refused = () => new Error("Failed to open popup.");
+  async function clickAndWait(mod, ms) {
+    const done = mod.handleNotificationOpen("s1");
+    await vi.advanceTimersByTimeAsync(ms);
+    await done;
+  }
+
+  it("팝업이 열린 채 누르면, 팝업이 닫힌 뒤 다시 열고 탭은 열지 않는다", async () => {
+    const mod = await loadBackground();
+    global.chrome.action.openPopup
+      .mockRejectedValueOnce(refused())
+      .mockResolvedValue(undefined);
+    global.chrome.runtime.getContexts
+      .mockResolvedValueOnce(popupOpen)
+      .mockResolvedValue([]);
+
+    await clickAndWait(mod, 1000);
+
+    expect(global.chrome.action.openPopup).toHaveBeenCalledTimes(2);
+    expect(global.chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("팝업이 1초 넘게 열려 있으면 이미 보이는 것이라 다시 열지도, 탭을 열지도 않는다", async () => {
+    const mod = await loadBackground();
+    global.chrome.action.openPopup.mockRejectedValue(refused());
+    global.chrome.runtime.getContexts.mockResolvedValue(popupOpen);
+
+    await clickAndWait(mod, 1500);
+
+    expect(global.chrome.action.openPopup).toHaveBeenCalledTimes(1);
+    expect(global.chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("열린 팝업이 없는데 다시 열기도 실패하면 탭으로 연다", async () => {
+    const mod = await loadBackground();
+    global.chrome.action.openPopup.mockRejectedValue(refused());
+
+    await clickAndWait(mod, 1000);
+
+    expect(global.chrome.action.openPopup).toHaveBeenCalledTimes(2);
     expect(global.chrome.tabs.create).toHaveBeenCalledWith({ url: POPUP_URL });
   });
 
