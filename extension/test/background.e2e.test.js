@@ -4176,6 +4176,125 @@ describe("알림 클릭 — 툴바 팝업으로 열기", () => {
   });
 });
 
+// 실험군은 베이스라인 동안 알림을 받지 않아, 등록할 때 알림이 실제로 오는지 시험한다. 대조군은 연구자가 따로 연락한다
+describe("등록 확인 알림 — 실험군만 받는다", () => {
+  const SETUP_ID = "viewlens-setup-check";
+  const BASE = {
+    anonymousId: "a1",
+    participantCode: "QWE-AB23",
+    installDate: new Date(FIXED_NOW).toISOString(),
+    participantSynced: true,
+    participantToken: "tok",
+  };
+
+  async function loadBackground(group) {
+    global.chrome = createChromeMock();
+    global.chrome.tabs.create = vi.fn();
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: null }),
+    }));
+    await global.chrome.storage.local.set({ ...BASE, group });
+    vi.resetModules();
+    return import("../background.js");
+  }
+
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(0);
+  };
+  const askSetup = async () => {
+    const sendResponse = vi.fn();
+    const listener =
+      global.chrome.runtime.onMessage.addListener.mock.calls[0][0];
+    const keepsChannelOpen = listener(
+      { type: "send-setup-notification" },
+      {},
+      sendResponse,
+    );
+    await flush();
+    return { keepsChannelOpen, sendResponse };
+  };
+
+  it.each(["EXP", "TEST-EXP"])(
+    "%s가 맡기면 확인 알림을 띄우고 띄웠다고 답한다",
+    async (group) => {
+      await loadBackground(group);
+
+      const { keepsChannelOpen, sendResponse } = await askSetup();
+
+      expect(keepsChannelOpen).toBe(true);
+      expect(global.chrome.notifications.create).toHaveBeenCalledWith(
+        SETUP_ID,
+        expect.objectContaining({
+          title: "ViewLens",
+          message: expect.stringContaining("알림이 잘 도착했어요"),
+        }),
+      );
+      expect(sendResponse).toHaveBeenCalledWith({ sent: true });
+    },
+  );
+
+  it.each(["CON", "TEST-CON"])(
+    "%s가 맡기면 알림을 띄우지 않고 띄우지 않았다고 답한다",
+    async (group) => {
+      await loadBackground(group);
+
+      const { sendResponse } = await askSetup();
+
+      expect(global.chrome.notifications.create).not.toHaveBeenCalled();
+      expect(sendResponse).toHaveBeenCalledWith({ sent: false });
+    },
+  );
+
+  // 같은 id의 알림이 남아 있으면 운영체제가 다시 띄우지 않고 조용히 바꿀 수 있다
+  it("다시 맡기면 남은 확인 알림을 지운 뒤 새로 띄운다", async () => {
+    await loadBackground("EXP");
+
+    await askSetup();
+    await askSetup();
+
+    const { clear, create } = global.chrome.notifications;
+    expect(create).toHaveBeenCalledTimes(2);
+    const clearOrders = clear.mock.calls
+      .map(([id], i) =>
+        id === SETUP_ID ? clear.mock.invocationCallOrder[i] : null,
+      )
+      .filter((n) => n != null);
+    expect(clearOrders).toHaveLength(2);
+    create.mock.invocationCallOrder.forEach((createdAt, i) => {
+      expect(clearOrders[i]).toBeLessThan(createdAt);
+    });
+  });
+
+  it("알림을 띄우지 못하면 띄우지 않았다고 답한다", async () => {
+    await loadBackground("EXP");
+    global.chrome.notifications.create.mockRejectedValue(
+      new Error("notification failed"),
+    );
+
+    const { sendResponse } = await askSetup();
+
+    expect(sendResponse).toHaveBeenCalledWith({ sent: false });
+  });
+
+  it("확인 알림을 누르면 팝업만 열고 피드백 열람 기록·아이콘 점은 건드리지 않는다", async () => {
+    const mod = await loadBackground("EXP");
+
+    await mod.handleNotificationOpen(SETUP_ID);
+    await flush();
+
+    expect(global.chrome.action.openPopup).toHaveBeenCalledTimes(1);
+    expect(global.chrome.action.setIcon).not.toHaveBeenCalled();
+    const paths = global.fetch.mock.calls.map(([url]) => new URL(url).pathname);
+    expect(paths.filter((p) => p.endsWith("/feedback-viewed"))).toEqual([]);
+    const { pendingExposureEvents } = await global.chrome.storage.local.get(
+      "pendingExposureEvents",
+    );
+    expect(pendingExposureEvents ?? []).toEqual([]);
+  });
+});
+
 // 팝업이 맡긴 확인·종료 이벤트와 알림 클릭 열람을 같은 큐로 보낸다. 서버는 같은 기록을 처음 한 번만 남긴다
 describe("처치 노출 기록 재시도 큐 — 규칙", () => {
   const BASE = {
