@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { createRequire } from "node:module";
 import Database from "better-sqlite3-multiple-ciphers";
 import {
   ensureVideoMetadata,
@@ -92,6 +93,25 @@ describe("upsertChannelMetadata / upsertVideoMetadata", () => {
       .prepare("SELECT categoryId, title FROM video_metadata WHERE videoId = ?")
       .get("v1");
     expect(row).toEqual({ categoryId: "10", title: "원본" });
+  });
+
+  it("빈 채널 행은 나중에 받은 값으로 채우고, 값이 있는 채널 행은 덮어쓰지 않는다", () => {
+    const channelRow = () =>
+      db
+        .prepare(
+          "SELECT channelTitle, subscriberCount FROM channel_metadata WHERE channelId = ?",
+        )
+        .get("chan1");
+
+    upsertChannelMetadata(db, "chan1", null);
+    upsertChannelMetadata(db, "chan1", {
+      channelTitle: "채널1",
+      subscriberCount: 5,
+    });
+    expect(channelRow()).toEqual({ channelTitle: "채널1", subscriberCount: 5 });
+
+    upsertChannelMetadata(db, "chan1", { channelTitle: "덮어쓰기 시도" });
+    expect(channelRow()).toEqual({ channelTitle: "채널1", subscriberCount: 5 });
   });
 
   it("channel_metadata에 없는 channelId를 참조하는 video_metadata는 FK 위반으로 거부된다", () => {
@@ -291,5 +311,141 @@ describe("ensureVideoMetadata", () => {
       .prepare("SELECT channelId FROM video_metadata WHERE videoId = ?")
       .get("v1");
     expect(row.channelId).toBeNull();
+  });
+});
+
+// 채널 실패 기억과 YouTube 쉬기 상태가 모듈에 남아, 테스트마다 두 모듈을 새로 불러 처음 상태에서 시작한다
+describe("채널 조회가 계속 실패할 때", () => {
+  const nodeRequire = createRequire(import.meta.url);
+  const STORE_PATH = nodeRequire.resolve("../../routes/video-metadata-store.js");
+  const YOUTUBE_PATH = nodeRequire.resolve("../../pipeline/youtube.js");
+  const GIVE_UP_MS = 3 * 60 * 1000;
+  const START = new Date("2026-12-21T01:00:00Z").getTime();
+  const CHANNEL_OF = { v1: "ch1", v2: "ch1", v3: "ch2" };
+  const originalFetch = global.fetch;
+  let store;
+  let db;
+  let respondChannels;
+
+  const failed = () => ({ ok: false, status: 500 });
+  const found = (ids) =>
+    jsonResponse({
+      items: ids.map((id) => ({ id, snippet: { title: `채널 ${id}` } })),
+    });
+
+  const ensure = (videoIds) =>
+    store.ensureVideoMetadata(db, videoIds, "test-key");
+  const videoRow = (id) =>
+    db
+      .prepare(
+        "SELECT categoryId, channelId FROM video_metadata WHERE videoId = ?",
+      )
+      .get(id);
+  const channelRow = (id) =>
+    db
+      .prepare("SELECT channelTitle FROM channel_metadata WHERE channelId = ?")
+      .get(id);
+  const channelRequests = () =>
+    global.fetch.mock.calls
+      .map(([url]) => new URL(url))
+      .filter((u) => u.pathname.endsWith("/channels"))
+      .map((u) => u.searchParams.get("id"));
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(START);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    delete nodeRequire.cache[STORE_PATH];
+    delete nodeRequire.cache[YOUTUBE_PATH];
+    store = nodeRequire(STORE_PATH);
+    db = createTestDb();
+    respondChannels = failed;
+    // 영상 조회는 늘 성공하고, 채널 조회 응답은 테스트가 정한다
+    global.fetch = vi.fn((url) => {
+      const u = new URL(url);
+      const ids = u.searchParams.get("id").split(",");
+      if (u.pathname.endsWith("/videos")) {
+        return Promise.resolve(
+          jsonResponse({
+            items: ids.map((id) => ({
+              id,
+              snippet: { categoryId: "10", channelId: CHANNEL_OF[id] },
+            })),
+          }),
+        );
+      }
+      return Promise.resolve(respondChannels(ids));
+    });
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("채널 조회가 처음 실패한 뒤 3분이 지나 또 실패하면, 채널은 빈 행으로 두고 영상은 분야·채널 ID와 함께 저장한다", async () => {
+    await ensure(["v1"]);
+    expect(videoRow("v1")).toBeUndefined();
+
+    vi.setSystemTime(START + GIVE_UP_MS - 1000);
+    await ensure(["v1"]);
+    expect(videoRow("v1")).toBeUndefined();
+
+    vi.setSystemTime(START + GIVE_UP_MS);
+    await ensure(["v1"]);
+    expect(videoRow("v1")).toEqual({ categoryId: "10", channelId: "ch1" });
+    expect(channelRow("ch1")).toEqual({ channelTitle: null });
+  });
+
+  it("3분 안에 채널 조회가 성공하면 평소처럼 채널 값과 함께 저장한다", async () => {
+    await ensure(["v1"]);
+
+    vi.setSystemTime(START + 60 * 1000);
+    respondChannels = found;
+    await ensure(["v1"]);
+    expect(videoRow("v1")).toEqual({ categoryId: "10", channelId: "ch1" });
+    expect(channelRow("ch1")).toEqual({ channelTitle: "채널 ch1" });
+  });
+
+  it("첫 실패 시각은 채널마다 따로 잰다", async () => {
+    await ensure(["v1"]);
+    vi.setSystemTime(START + 2 * 60 * 1000);
+    await ensure(["v3"]);
+
+    vi.setSystemTime(START + GIVE_UP_MS);
+    await ensure(["v1", "v3"]);
+    expect(videoRow("v1")).toEqual({ categoryId: "10", channelId: "ch1" });
+    expect(videoRow("v3")).toBeUndefined();
+  });
+
+  it("빈 채널 행인 채널의 새 영상은 기다리지 않고 바로 저장하고, 채널을 다시 물어 받으면 빈 행을 채운다", async () => {
+    store.upsertChannelMetadata(db, "ch1", null);
+    respondChannels = found;
+
+    await ensure(["v2"]);
+    expect(videoRow("v2")).toEqual({ categoryId: "10", channelId: "ch1" });
+    expect(channelRow("ch1")).toEqual({ channelTitle: "채널 ch1" });
+  });
+
+  it("빈 채널을 다시 물어도 실패하면 빈 행은 그대로 두고 영상은 저장한다", async () => {
+    store.upsertChannelMetadata(db, "ch1", null);
+
+    await ensure(["v2"]);
+    expect(channelRequests()).toEqual(["ch1"]);
+    expect(videoRow("v2")).toEqual({ categoryId: "10", channelId: "ch1" });
+    expect(channelRow("ch1")).toEqual({ channelTitle: null });
+  });
+
+  it("빈 채널과 새 채널은 따로 물어, 빈 채널 조회가 실패해도 새 채널은 저장한다", async () => {
+    store.upsertChannelMetadata(db, "ch1", null);
+    respondChannels = (ids) => (ids.includes("ch1") ? failed() : found(ids));
+
+    await ensure(["v2", "v3"]);
+    expect(channelRequests()).toHaveLength(2);
+    expect(channelRequests()).toEqual(expect.arrayContaining(["ch1", "ch2"]));
+    expect(channelRow("ch2")).toEqual({ channelTitle: "채널 ch2" });
+    expect(videoRow("v2")).toEqual({ categoryId: "10", channelId: "ch1" });
+    expect(videoRow("v3")).toEqual({ categoryId: "10", channelId: "ch2" });
   });
 });
