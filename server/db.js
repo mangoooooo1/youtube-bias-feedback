@@ -80,7 +80,8 @@ function execSchema() {
       videoCount           INTEGER,
       categoryDistribution TEXT,
       entropy              REAL,
-      -- 세션 처리 지연시간, ms 단위. totalMs는 확장이 측정해 전송, youtubeMs·geminiMs는 서버가 측정
+      -- 지연시간, ms 단위. youtubeMs(메타데이터 조회·분석 계산)·geminiMs(오늘 리뷰 생성)는 서버가 측정해 세션 처리 시간은 이 둘로 본다.
+      -- totalMs는 확장이 서버로 보내기 전 기기 저장 시간만 잰다(조회·리뷰를 서버로 옮긴 뒤 남은 값, 왕복 시간 아님)
       totalMs              INTEGER,
       youtubeMs            INTEGER,
       geminiMs             INTEGER,
