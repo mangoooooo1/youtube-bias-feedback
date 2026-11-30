@@ -328,6 +328,25 @@ const NON_SESSION_NOTIFICATION_IDS = new Set([
 chrome.notifications.onButtonClicked.addListener(handleNotificationOpen);
 chrome.notifications.onClicked.addListener(handleNotificationOpen);
 
+const POPUP_CLOSE_WAIT_MS = 1000;
+const POPUP_CLOSE_POLL_MS = 100;
+
+/**
+ * 열린 팝업이 닫힐 때까지 잠깐 기다린다.
+ * @returns {Promise<boolean>} 닫혔으면 true, 기다리는 동안 닫히지 않았으면 false
+ */
+async function waitForPopupClosed() {
+  const deadline = Date.now() + POPUP_CLOSE_WAIT_MS;
+  for (;;) {
+    const popups = await chrome.runtime.getContexts({
+      contextTypes: ["POPUP"],
+    });
+    if (popups.length === 0) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, POPUP_CLOSE_POLL_MS));
+  }
+}
+
 /**
  * 알림에서 연구 화면을 연다. 크롬 창을 앞으로 가져와 그 창에서 툴바 팝업을 열고, 창이 없으면 새로 연다.
  * 탭은 다른 곳을 눌러도 닫히지 않아 화면이 늘어나 보이고 팝업 사용 기록도 흐트러져, 팝업을 열 수 없을 때만 쓴다.
@@ -347,7 +366,13 @@ async function openPopupFromNotification() {
     } else {
       windowId = (await chrome.windows.create({ focused: true })).id;
     }
-    await chrome.action.openPopup({ windowId });
+    try {
+      await chrome.action.openPopup({ windowId });
+    } catch {
+      // 팝업이 열려 있으면 크롬이 거절한다. 닫히면 다시 열고, 계속 열려 있으면 이미 보이는 것이라 둔다
+      if (!(await waitForPopupClosed())) return;
+      await chrome.action.openPopup({ windowId });
+    }
   } catch {
     chrome.tabs.create({ url: chrome.runtime.getURL("popup/popup.html") });
   }
