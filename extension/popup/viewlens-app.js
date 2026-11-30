@@ -262,6 +262,8 @@ class ViewLensPopup {
     this._selectedDate = new Date();
     // 대조군 종료 후 리뷰 화면 보기 상태
     this._studyEndReviewOpen = false;
+    // 알림 테스트 버튼을 누른 뒤의 안내
+    this._setupNotificationMsg = null;
     // External app state (set via mount)
     this._onboarded = false;
     this._group = null;
@@ -471,6 +473,7 @@ class ViewLensPopup {
         studyEndCtaReady: showStudyEndCta,
         studyEndCodeVerified: !!VL._studyEndCodeVerified,
         collectionEnded,
+        setupNotificationMsg: this._setupNotificationMsg,
       });
     }
 
@@ -698,6 +701,19 @@ class ViewLensPopup {
     if (studyEndBack) {
       studyEndBack.addEventListener("click", () => {
         this._studyEndReviewOpen = false;
+        this.render();
+      });
+    }
+    // 베이스라인 중인 실험군 — 알림이 실제로 오는지 시험한다. 안내는 다시 그려도 남게 상태로 둔다
+    const setupNotificationBtn = this.container.querySelector(
+      "#vl-setup-notification-btn",
+    );
+    if (setupNotificationBtn) {
+      setupNotificationBtn.addEventListener("click", async () => {
+        const sent = (await VL._sendSetupNotification?.()) === true;
+        this._setupNotificationMsg = sent
+          ? "알림을 보냈어요. 보이지 않으면 알림 설정 안내를 확인해 주세요."
+          : "알림을 보내지 못했어요. 연구자에게 알려 주세요.";
         this.render();
       });
     }
