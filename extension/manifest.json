@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ViewLens: YouTube Bias Feedback",
-  "version": "3.4.0",
+  "version": "4.0.0",
   "permissions": [
     "storage",
     "unlimitedStorage",
