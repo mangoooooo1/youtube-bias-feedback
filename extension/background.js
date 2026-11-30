@@ -296,6 +296,31 @@ chrome.notifications.onButtonClicked.addListener(handleNotificationOpen);
 chrome.notifications.onClicked.addListener(handleNotificationOpen);
 
 /**
+ * 알림에서 연구 화면을 연다. 크롬 창을 앞으로 가져와 그 창에서 툴바 팝업을 열고, 창이 없으면 새로 연다.
+ * 탭은 다른 곳을 눌러도 닫히지 않아 화면이 늘어나 보이고 팝업 사용 기록도 흐트러져, 팝업을 열 수 없을 때만 쓴다.
+ * @returns {Promise<void>}
+ */
+async function openPopupFromNotification() {
+  try {
+    const win = await chrome.windows
+      .getLastFocused({ windowTypes: ["normal"] })
+      .catch(() => null);
+    let windowId;
+    if (win) {
+      const update = { focused: true };
+      if (win.state === "minimized") update.state = "normal";
+      await chrome.windows.update(win.id, update);
+      windowId = win.id;
+    } else {
+      windowId = (await chrome.windows.create({ focused: true })).id;
+    }
+    await chrome.action.openPopup({ windowId });
+  } catch {
+    chrome.tabs.create({ url: chrome.runtime.getURL("popup/popup.html") });
+  }
+}
+
+/**
  * 알림 클릭 시 팝업을 열고 아이콘 점을 지운 뒤 열람을 서버에 기록한다.
  * @param {string} sessionId - 알림 id(=sessionId, 참여 종료 알림은 예외)
  * @returns {Promise<void>}
@@ -304,11 +329,11 @@ export async function handleNotificationOpen(sessionId) {
   chrome.notifications.clear(sessionId);
   // 참여 종료 알림은 세션이 아니라 열람 기록 대상이 없다
   if (sessionId === PARTICIPATION_ENDED_NOTIFICATION_ID) {
-    chrome.tabs.create({ url: chrome.runtime.getURL("popup/popup.html") });
+    await openPopupFromNotification();
     return;
   }
   clearUnviewedIconDot();
-  chrome.tabs.create({ url: chrome.runtime.getURL("popup/popup.html") });
+  await openPopupFromNotification();
   // 알림 클릭은 "실제 열람 시작" 신호다. 알림을 거치지 않고 팝업만 연 경우는 기록하지 않는다
   if (await queueExposureEvent({ kind: "feedback_viewed", sessionId })) {
     await retryExposureEvents();
