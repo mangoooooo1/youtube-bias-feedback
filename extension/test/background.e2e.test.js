@@ -80,6 +80,12 @@ function createChromeMock() {
     },
     action: {
       setIcon: vi.fn(),
+      openPopup: vi.fn(async () => {}),
+    },
+    windows: {
+      getLastFocused: vi.fn(async () => ({ id: 1, state: "normal" })),
+      update: vi.fn(async () => ({})),
+      create: vi.fn(async () => ({ id: 2 })),
     },
   };
 }
@@ -3484,7 +3490,8 @@ describe("참여 기간 종료 — 전송 기간이 끝나면 서버 요청을 �
 
     await mod.handleNotificationOpen("viewlens-participation-ended");
 
-    expect(global.chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(global.chrome.action.openPopup).toHaveBeenCalledTimes(1);
+    expect(global.chrome.tabs.create).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
@@ -4064,6 +4071,108 @@ describe("처치 노출 기록 재시도 — 알림 클릭 열람", () => {
       "/api/sessions/s1/feedback-viewed",
     ]);
     warn.mockRestore();
+  });
+});
+
+// 알림을 누르면 탭이 아니라 툴바 팝업으로 연다. 탭은 다른 곳을 눌러도 닫히지 않아 화면이 늘어나 보이고 사용 기록도 흐트러진다
+describe("알림 클릭 — 툴바 팝업으로 열기", () => {
+  const BASE = {
+    anonymousId: "a1",
+    group: "EXP",
+    participantCode: "QWE-AB23",
+    installDate: ACTIVE_INSTALL_DATE,
+    participantSynced: true,
+    participantToken: "tok",
+  };
+  const POPUP_URL = "chrome-extension://fake/popup/popup.html";
+
+  async function loadBackground() {
+    global.chrome = createChromeMock();
+    global.chrome.tabs.create = vi.fn();
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: null }),
+    }));
+    await global.chrome.storage.local.set(BASE);
+    vi.resetModules();
+    return import("../background.js");
+  }
+
+  it("마지막으로 쓰던 크롬 창을 앞으로 가져와 그 창에서 툴바 팝업을 열고, 탭은 열지 않는다", async () => {
+    const mod = await loadBackground();
+    global.chrome.windows.getLastFocused.mockResolvedValue({
+      id: 7,
+      state: "normal",
+    });
+
+    await mod.handleNotificationOpen("s1");
+
+    expect(global.chrome.windows.update).toHaveBeenCalledWith(7, {
+      focused: true,
+    });
+    expect(global.chrome.action.openPopup).toHaveBeenCalledWith({
+      windowId: 7,
+    });
+    expect(global.chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("최소화된 창이면 되살려 앞으로 가져온 뒤 팝업을 연다", async () => {
+    const mod = await loadBackground();
+    global.chrome.windows.getLastFocused.mockResolvedValue({
+      id: 7,
+      state: "minimized",
+    });
+
+    await mod.handleNotificationOpen("s1");
+
+    expect(global.chrome.windows.update).toHaveBeenCalledWith(7, {
+      focused: true,
+      state: "normal",
+    });
+    expect(global.chrome.action.openPopup).toHaveBeenCalledWith({
+      windowId: 7,
+    });
+  });
+
+  it("크롬 창이 하나도 없으면 새 창을 연 뒤 그 창에서 팝업을 연다", async () => {
+    const mod = await loadBackground();
+    global.chrome.windows.getLastFocused.mockRejectedValue(
+      new Error("No last-focused window"),
+    );
+    global.chrome.windows.create.mockResolvedValue({ id: 9 });
+
+    await mod.handleNotificationOpen("s1");
+
+    expect(global.chrome.windows.create).toHaveBeenCalledWith({
+      focused: true,
+    });
+    expect(global.chrome.action.openPopup).toHaveBeenCalledWith({
+      windowId: 9,
+    });
+    expect(global.chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("팝업을 열 수 없으면 지금처럼 탭으로 연다", async () => {
+    const mod = await loadBackground();
+    global.chrome.action.openPopup.mockRejectedValue(
+      new Error("Could not find an active browser window."),
+    );
+
+    await mod.handleNotificationOpen("s1");
+
+    expect(global.chrome.tabs.create).toHaveBeenCalledWith({ url: POPUP_URL });
+  });
+
+  it("팝업으로 열어도 알림 클릭 열람 기록은 그대로 보낸다", async () => {
+    const mod = await loadBackground();
+
+    await mod.handleNotificationOpen("s1");
+
+    const viewed = global.fetch.mock.calls
+      .map(([url]) => new URL(url).pathname)
+      .filter((p) => p.endsWith("/feedback-viewed"));
+    expect(viewed).toEqual(["/api/sessions/s1/feedback-viewed"]);
   });
 });
 
