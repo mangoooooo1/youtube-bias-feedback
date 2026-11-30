@@ -497,32 +497,23 @@ describe("VL.playedVideos — 그날 재생한 영상 목록", () => {
     ]);
   });
 
-  it("제목은 서버 메타데이터 제목 → 기록한 제목 → oEmbed 제목 → 제목 없음 순으로 고른다", () => {
+  it("제목은 서버 메타데이터 제목 → 기록한 제목 → 제목 없음 순으로 고른다", () => {
     const list = VL.playedVideos(
       [],
       [
         v("shifted", "2026-03-05T10:00:00+09:00", { title: "직전 영상 제목" }),
         v("local", "2026-03-05T10:01:00+09:00"),
-        v("fetched", "2026-03-05T10:02:00+09:00", { title: null }),
         v("blank", "2026-03-05T10:03:00+09:00", { title: "  " }),
         v("none", "2026-03-05T10:04:00+09:00", { title: null }),
       ],
       "2026-03-05",
       {},
-      {
-        correctedTitles: { shifted: "실제 제목", local: "  " },
-        fetchedTitles: {
-          "vid-fetched": "oEmbed 제목",
-          "vid-local": "쓰이지 않는 oEmbed 제목",
-          "vid-none": null,
-        },
-      },
+      { correctedTitles: { shifted: "실제 제목", local: "  " } },
     );
 
     expect(list.map((x) => [x.eventId, x.title])).toEqual([
       ["shifted", "실제 제목"],
       ["local", "영상 local"],
-      ["fetched", "oEmbed 제목"],
       ["blank", VL.UNKNOWN_VIDEO_TITLE],
       ["none", VL.UNKNOWN_VIDEO_TITLE],
     ]);

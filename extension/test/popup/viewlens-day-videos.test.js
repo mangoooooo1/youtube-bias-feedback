@@ -56,6 +56,7 @@ const stored = (over) =>
 // days: 집계에 넣을 날짜 → 서버 기록 수, videosByDate: 날짜 → 서버 목록(함수면 응답 그대로)
 function responses({ days = {}, videosByDate = {}, reviews = [] }) {
   return {
+    // 팝업이 YouTube oEmbed로 제목을 묻지 않는지 보려고 응답을 둔다
     "/oembed": { title: "oEmbed 제목" },
     "/api/viewing-summary": {
       data: {
@@ -363,27 +364,32 @@ describe("서버에서 받은 영상의 제목", () => {
     reviews: [review(YESTERDAY)],
   });
 
-  it("보낸 제목도 메타데이터 제목도 없으면 oEmbed로 받아 보여 주고 기기에 둔다", async () => {
+  it("보낸 제목도 메타데이터 제목도 없으면 YouTube에 묻지 않고 제목 없음으로 보여 준다", async () => {
     const { root, server, data } = await boot(
       stored(),
       opts([video("s1", "2026-03-04T10:00:00+09:00", null)]),
     );
     prevDay(root);
-    await vi.waitFor(() => expect(root.textContent).toContain("oEmbed 제목"));
-
-    expect(server.count("/oembed")).toBe(1);
-    expect(data.videoTitleCache).toEqual({ "vid-s1": "oEmbed 제목" });
-  });
-
-  it("보낸 제목이 있으면 oEmbed에 묻지 않는다", async () => {
-    const { root, server } = await boot(
-      stored(),
-      opts([video("s1", "2026-03-04T10:00:00+09:00", "보낸 제목")]),
-    );
-    prevDay(root);
-    await vi.waitFor(() => expect(root.textContent).toContain("보낸 제목"));
+    await vi.waitFor(() => expect(server.count(VIDEOS_PATH)).toBe(1));
     await settle();
 
     expect(server.count("/oembed")).toBe(0);
+    expect(root.textContent).toContain("제목 없음");
+    expect(root.textContent).not.toContain("oEmbed 제목");
+    expect(data.videoTitleCache).toBeUndefined();
+  });
+
+  it("예전 버전이 기기에 남긴 oEmbed 제목은 보여 주지 않고 지운다", async () => {
+    const { root, server, data } = await boot(
+      stored({ videoTitleCache: { "vid-s1": "남은 oEmbed 제목" } }),
+      opts([video("s1", "2026-03-04T10:00:00+09:00", null)]),
+    );
+    prevDay(root);
+    await vi.waitFor(() => expect(server.count(VIDEOS_PATH)).toBe(1));
+    await settle();
+
+    expect(root.textContent).not.toContain("남은 oEmbed 제목");
+    expect(root.textContent).toContain("제목 없음");
+    await vi.waitFor(() => expect(data.videoTitleCache).toBeUndefined());
   });
 });
