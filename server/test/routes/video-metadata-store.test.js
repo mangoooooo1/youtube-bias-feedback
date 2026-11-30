@@ -317,7 +317,9 @@ describe("ensureVideoMetadata", () => {
 // 채널 실패 기억과 YouTube 쉬기 상태가 모듈에 남아, 테스트마다 두 모듈을 새로 불러 처음 상태에서 시작한다
 describe("채널 조회가 계속 실패할 때", () => {
   const nodeRequire = createRequire(import.meta.url);
-  const STORE_PATH = nodeRequire.resolve("../../routes/video-metadata-store.js");
+  const STORE_PATH = nodeRequire.resolve(
+    "../../routes/video-metadata-store.js",
+  );
   const YOUTUBE_PATH = nodeRequire.resolve("../../pipeline/youtube.js");
   const GIVE_UP_MS = 3 * 60 * 1000;
   const START = new Date("2026-12-21T01:00:00Z").getTime();

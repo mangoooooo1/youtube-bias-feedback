@@ -2,11 +2,29 @@
 //
 // video_metadata.channelId -> channel_metadata.channelId는 실제 FK로 강제돼 있으므로
 // channel_metadata를 먼저 upsert한 뒤에만 그 channelId를 참조하는 video_metadata 행을 넣을 수 있다.
-// channelId 확보에 실패한 videoId는 이번엔 캐싱하지 않고 다음 시청 시 영상·채널 조회를 통째로 다시 시도한다.
+// 채널 조회에 실패한 videoId는 이번엔 캐싱하지 않고 다음 시청 시 다시 시도한다. 그 채널이 계속 실패하면
+// 빈 채널 행을 두고 영상(분야)을 저장하고, 빈 행은 그 채널의 새 영상이 올 때 다시 물어 채운다.
 const {
   fetchVideoMetadata,
   fetchChannelMetadata,
 } = require("../pipeline/youtube");
+
+// 새 채널 조회가 처음 실패한 뒤 이 시간이 지나 또 실패하면 빈 행으로 둔다.
+// YouTube 조회 쉬기(2분)가 끝난 뒤 확장 재전송(1분)으로 적어도 한 번은 다시 물을 시간이다
+const CHANNEL_GIVE_UP_MS = 3 * 60 * 1000;
+// channelId → 처음 실패한 시각(ms). 프로세스 메모리에만 둔다
+const channelFirstFailedAt = new Map();
+
+// 값이 모두 빈 채널 행: 확인해 보니 없거나, 조회가 계속 실패해 미룬 채널
+const EMPTY_CHANNEL_SQL = [
+  "channelTitle",
+  "subscriberCount",
+  "videoCount",
+  "topicCategories",
+  "keywords",
+]
+  .map((column) => `channel_metadata.${column} IS NULL`)
+  .join(" AND ");
 
 /**
  * videoIds 중 video_metadata 테이블에 아직 없는 것만 골라낸다.
@@ -47,10 +65,49 @@ function findMissingChannelIds(db, channelIds) {
 }
 
 /**
+ * channelIds 중 channel_metadata에 값이 모두 빈 행으로 있는 것만 골라낸다.
+ * @param {import("better-sqlite3").Database} db - DB 커넥션
+ * @param {(string|null|undefined)[]} channelIds - 확인할 channelId 목록 (중복·null 가능)
+ * @returns {string[]} 빈 행인 channelId 목록 (중복·null 제거됨)
+ */
+function findEmptyChannelIds(db, channelIds) {
+  const uniqueIds = [...new Set(channelIds)].filter((id) => id != null);
+  if (uniqueIds.length === 0) return [];
+  const placeholders = uniqueIds.map(() => "?").join(",");
+  return db
+    .prepare(
+      `SELECT channelId FROM channel_metadata
+       WHERE channelId IN (${placeholders}) AND ${EMPTY_CHANNEL_SQL}`,
+    )
+    .all(...uniqueIds)
+    .map((r) => r.channelId);
+}
+
+/**
+ * 조회에 실패한 새 채널의 첫 실패 시각을 기억하고, CHANNEL_GIVE_UP_MS가 지났으면 빈 행으로 둔다.
+ * 빈 행이 생기면 그 채널을 참조하는 영상을 저장할 수 있다(분야는 영상 조회로 이미 받았다).
+ * @param {import("better-sqlite3").Database} db - DB 커넥션
+ * @param {string[]} failedChannelIds - 이번 조회에서 결과를 못 받은 channelId 목록
+ * @returns {void}
+ */
+function giveUpLongFailedChannels(db, failedChannelIds) {
+  const now = Date.now();
+  for (const channelId of failedChannelIds) {
+    const firstFailedAt = channelFirstFailedAt.get(channelId);
+    if (firstFailedAt === undefined) {
+      channelFirstFailedAt.set(channelId, now);
+    } else if (now - firstFailedAt >= CHANNEL_GIVE_UP_MS) {
+      upsertChannelMetadata(db, channelId, null);
+      channelFirstFailedAt.delete(channelId);
+    }
+  }
+}
+
+/**
  * 채널 메타데이터를 channel_metadata에 upsert한다.
- * data가 null이면(채널이 삭제됐거나 API 응답에 없음이 확인된 경우) channelId만 있는
- * 빈 행을 남긴다. "확인했지만 값이 없다"를 기록해, 존재하지 않는 채널을 향한 video_metadata
- * FK를 만족시키면서도 매번 재조회하지 않게 한다.
+ * data가 null이면(채널이 삭제됐거나 API 응답에 없음이 확인된 경우, 또는 조회가 계속 실패해 미룬 경우)
+ * channelId만 있는 빈 행을 남긴다. 존재하지 않는 채널을 향한 video_metadata FK를 만족시키면서도
+ * 매번 재조회하지 않게 한다. 이미 빈 행이 있으면 받은 값으로 채우고, 값이 있는 행은 덮어쓰지 않는다.
  * @param {import("better-sqlite3").Database} db - DB 커넥션
  * @param {string} channelId - upsert할 channelId
  * @param {{channelTitle?: string, subscriberCount?: number, videoCount?: number, topicCategories?: string, keywords?: string}|null} data - fetchChannelMetadata 결과 값
@@ -62,7 +119,13 @@ function upsertChannelMetadata(db, channelId, data) {
       (channelId, channelTitle, subscriberCount, videoCount, topicCategories, keywords)
      VALUES
       (@channelId, @channelTitle, @subscriberCount, @videoCount, @topicCategories, @keywords)
-     ON CONFLICT(channelId) DO NOTHING`,
+     ON CONFLICT(channelId) DO UPDATE SET
+       channelTitle = excluded.channelTitle,
+       subscriberCount = excluded.subscriberCount,
+       videoCount = excluded.videoCount,
+       topicCategories = excluded.topicCategories,
+       keywords = excluded.keywords
+     WHERE ${EMPTY_CHANNEL_SQL}`,
   ).run({
     channelId,
     channelTitle: data?.channelTitle ?? null,
@@ -103,7 +166,9 @@ function upsertVideoMetadata(db, videoId, data) {
 /**
  * videoIds 중 video_metadata에 없는 것만 골라 YouTube API로 채운다.
  * channel_metadata -> video_metadata 순서(FK 방향)를 지키고, 채널 확보에 실패한
- * videoId는 이번엔 건너뛴다. apiKey가 없으면 아무 것도 하지 않는다.
+ * videoId는 이번엔 건너뛴다(채널이 CHANNEL_GIVE_UP_MS 넘게 실패하면 빈 채널 행을 두고 저장).
+ * 빈 채널 행을 참조하는 영상은 바로 저장하고, 그 채널은 따로 다시 물어 받으면 채운다.
+ * apiKey가 없으면 아무 것도 하지 않는다.
  * @param {import("better-sqlite3").Database} db - DB 커넥션
  * @param {string[]} videoIds - 캐시를 채울 videoId 목록
  * @param {string|undefined} apiKey - YouTube Data API 키
@@ -125,26 +190,39 @@ async function ensureVideoMetadata(db, videoIds, apiKey) {
     .filter((id) => id != null);
 
   const missingChannelIds = findMissingChannelIds(db, referencedChannelIds);
-  let channelData = {};
+  // 이번에 빈 행으로 둔 채널을 바로 다시 묻지 않게, 새 채널을 처리하기 전에 고른다
+  const emptyChannelIds = findEmptyChannelIds(db, referencedChannelIds);
   if (missingChannelIds.length > 0) {
-    channelData = await fetchChannelMetadata(missingChannelIds, apiKey);
+    const channelData = await fetchChannelMetadata(missingChannelIds, apiKey);
     for (const [channelId, data] of Object.entries(channelData)) {
       upsertChannelMetadata(db, channelId, data);
+      channelFirstFailedAt.delete(channelId);
     }
+    giveUpLongFailedChannels(
+      db,
+      missingChannelIds.filter((id) => !(id in channelData)),
+    );
   }
 
-  // 이미 캐시돼 있던 channelId(= missingChannelIds에 없었던 것) + 이번에 upsert된 channelId
-  const resolvedChannelIds = new Set([
-    ...referencedChannelIds.filter((id) => !missingChannelIds.includes(id)),
-    ...Object.keys(channelData),
-  ]);
-
+  // 채널 행이 있으면(값이 비었어도) FK를 만족하므로 저장한다
+  const unresolvedChannelIds = new Set(
+    findMissingChannelIds(db, referencedChannelIds),
+  );
   for (const videoId of fetchedVideoIds) {
     const data = videoData[videoId];
-    if (data?.channelId != null && !resolvedChannelIds.has(data.channelId)) {
+    if (data?.channelId != null && unresolvedChannelIds.has(data.channelId)) {
       continue;
     }
     upsertVideoMetadata(db, videoId, data);
+  }
+
+  // 새 채널과 따로 물어, 계속 실패하는 빈 채널이 새 채널 조회를 막지 않게 한다.
+  // 실패해도 빈 행은 그대로 두고, 그 채널의 다음 새 영상 때 다시 묻는다
+  if (emptyChannelIds.length > 0) {
+    const refetched = await fetchChannelMetadata(emptyChannelIds, apiKey);
+    for (const [channelId, data] of Object.entries(refetched)) {
+      upsertChannelMetadata(db, channelId, data);
+    }
   }
 }
 
