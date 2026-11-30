@@ -252,7 +252,7 @@ describe("유튜브 조회가 계속 실패할 때 쉬기", () => {
     vi.restoreAllMocks();
   });
 
-  it("서로 다른 요청 3개가 실패하면 2분 동안 영상·채널 모두 묻지 않고 실패로 돌려주며 로그도 남기지 않는다", async () => {
+  it("서로 다른 영상 요청 3개가 실패하면 2분 동안 영상 조회만 묻지 않고 실패로 돌려주며 로그도 남기지 않는다", async () => {
     global.fetch = vi.fn().mockResolvedValue(failed(500));
     await askVideos(["a", "b", "c"]);
     expect(global.fetch).toHaveBeenCalledTimes(3);
@@ -260,9 +260,11 @@ describe("유튜브 조회가 계속 실패할 때 쉬기", () => {
 
     vi.setSystemTime(START + PAUSE_MS - 1000);
     expect(await yt.fetchVideoMetadata(["d"], "test-key")).toEqual({});
-    expect(await yt.fetchChannelMetadata(["ch"], "test-key")).toEqual({});
     expect(global.fetch).toHaveBeenCalledTimes(3);
     expect(warn).not.toHaveBeenCalled();
+
+    await yt.fetchChannelMetadata(["ch"], "test-key");
+    expect(global.fetch).toHaveBeenCalledTimes(4);
   });
 
   it("같은 요청이 되풀이돼 실패한 것은 한 번으로 센다", async () => {
@@ -274,7 +276,7 @@ describe("유튜브 조회가 계속 실패할 때 쉬기", () => {
     expect(global.fetch).toHaveBeenCalledTimes(5);
   });
 
-  it("영상 조회가 성공해도 채널 조회 실패는 따로 세어, 서로 다른 채널 요청 3개가 실패하면 영상 조회도 쉰다", async () => {
+  it("영상 조회가 성공해도 채널 조회 실패는 따로 세어, 서로 다른 채널 요청 3개가 실패하면 채널 조회만 쉬고 영상 조회는 계속한다", async () => {
     global.fetch = vi.fn((url) =>
       Promise.resolve(
         new URL(url).pathname.endsWith("/videos") ? empty() : failed(500),
@@ -286,8 +288,12 @@ describe("유튜브 조회가 계속 실패할 때 쉬기", () => {
     }
     expect(global.fetch).toHaveBeenCalledTimes(6);
 
-    expect(await yt.fetchVideoMetadata(["v4"], "test-key")).toEqual({});
+    expect(await yt.fetchChannelMetadata(["ch4"], "test-key")).toEqual({});
     expect(global.fetch).toHaveBeenCalledTimes(6);
+    expect(await yt.fetchVideoMetadata(["v4"], "test-key")).toEqual({
+      v4: null,
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(7);
   });
 
   it("같은 쪽 조회가 성공하면 그쪽 실패 기록이 지워진다", async () => {

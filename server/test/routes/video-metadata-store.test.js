@@ -323,7 +323,14 @@ describe("채널 조회가 계속 실패할 때", () => {
   const YOUTUBE_PATH = nodeRequire.resolve("../../pipeline/youtube.js");
   const GIVE_UP_MS = 3 * 60 * 1000;
   const START = new Date("2026-12-21T01:00:00Z").getTime();
-  const CHANNEL_OF = { v1: "ch1", v2: "ch1", v3: "ch2" };
+  const CHANNEL_OF = {
+    v1: "ch1",
+    v2: "ch1",
+    v3: "ch2",
+    v4: "ch3",
+    v5: "ch4",
+    v6: "chOK",
+  };
   const originalFetch = global.fetch;
   let store;
   let db;
@@ -449,5 +456,27 @@ describe("채널 조회가 계속 실패할 때", () => {
     expect(channelRow("ch2")).toEqual({ channelTitle: "채널 ch2" });
     expect(videoRow("v2")).toEqual({ categoryId: "10", channelId: "ch1" });
     expect(videoRow("v3")).toEqual({ categoryId: "10", channelId: "ch2" });
+  });
+
+  it("채널 조회가 쉬는 동안에도 영상 조회는 계속해, 이미 있는 채널의 영상은 저장한다", async () => {
+    store.upsertChannelMetadata(db, "chOK", { channelTitle: "있는 채널" });
+    // 서로 다른 채널 요청 3개가 실패해 채널 조회가 쉬기 시작한다
+    for (const v of ["v1", "v3", "v4"]) await ensure([v]);
+
+    await ensure(["v6"]);
+    expect(videoRow("v6")).toEqual({ categoryId: "10", channelId: "chOK" });
+  });
+
+  it("채널 조회가 쉬는 동안 들어온 새 채널도 그때부터 3분을 재, 3분 뒤 또 실패하면 빈 행으로 두고 영상을 저장한다", async () => {
+    for (const v of ["v1", "v3", "v4"]) await ensure([v]);
+
+    vi.setSystemTime(START + 60 * 1000);
+    await ensure(["v5"]);
+    expect(videoRow("v5")).toBeUndefined();
+
+    vi.setSystemTime(START + 60 * 1000 + GIVE_UP_MS);
+    await ensure(["v5"]);
+    expect(videoRow("v5")).toEqual({ categoryId: "10", channelId: "ch4" });
+    expect(channelRow("ch4")).toEqual({ channelTitle: null });
   });
 });
