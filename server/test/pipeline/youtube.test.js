@@ -1,4 +1,5 @@
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { createRequire } from "node:module";
 import {
   fetchVideoMetadata,
   fetchChannelMetadata,
@@ -217,5 +218,130 @@ describe("fetchChannelMetadata", () => {
 
     const result = await fetchChannelMetadata(["chan1"], "test-key");
     expect(result).toEqual({});
+  });
+});
+
+// 쉬는 상태가 모듈에 남아, 테스트마다 모듈을 새로 불러 처음 상태에서 시작한다
+describe("유튜브 조회가 계속 실패할 때 쉬기", () => {
+  const nodeRequire = createRequire(import.meta.url);
+  const MODULE_PATH = nodeRequire.resolve("../../pipeline/youtube.js");
+  const PAUSE_MS = 2 * 60 * 1000;
+  const START = new Date("2026-12-21T01:00:00Z").getTime();
+  const originalFetch = global.fetch;
+  let yt;
+  let warn;
+
+  const failed = (status) => ({ ok: false, status });
+  const empty = () => ({ ok: true, json: async () => ({ items: [] }) });
+
+  async function askVideos(ids) {
+    for (const id of ids) await yt.fetchVideoMetadata([id], "test-key");
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(START);
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    delete nodeRequire.cache[MODULE_PATH];
+    yt = nodeRequire(MODULE_PATH);
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("서로 다른 요청 3개가 실패하면 2분 동안 영상·채널 모두 묻지 않고 실패로 돌려주며 로그도 남기지 않는다", async () => {
+    global.fetch = vi.fn().mockResolvedValue(failed(500));
+    await askVideos(["a", "b", "c"]);
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    warn.mockClear();
+
+    vi.setSystemTime(START + PAUSE_MS - 1000);
+    expect(await yt.fetchVideoMetadata(["d"], "test-key")).toEqual({});
+    expect(await yt.fetchChannelMetadata(["ch"], "test-key")).toEqual({});
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("같은 요청이 되풀이돼 실패한 것은 한 번으로 센다", async () => {
+    global.fetch = vi.fn().mockResolvedValue(failed(500));
+    await askVideos(["a", "a", "a", "b", "c"]);
+    expect(global.fetch).toHaveBeenCalledTimes(5);
+
+    await askVideos(["d"]);
+    expect(global.fetch).toHaveBeenCalledTimes(5);
+  });
+
+  it("영상 조회가 성공해도 채널 조회 실패는 따로 세어, 서로 다른 채널 요청 3개가 실패하면 영상 조회도 쉰다", async () => {
+    global.fetch = vi.fn((url) =>
+      Promise.resolve(
+        new URL(url).pathname.endsWith("/videos") ? empty() : failed(500),
+      ),
+    );
+    for (const n of [1, 2, 3]) {
+      await yt.fetchVideoMetadata([`v${n}`], "test-key");
+      await yt.fetchChannelMetadata([`ch${n}`], "test-key");
+    }
+    expect(global.fetch).toHaveBeenCalledTimes(6);
+
+    expect(await yt.fetchVideoMetadata(["v4"], "test-key")).toEqual({});
+    expect(global.fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it("같은 쪽 조회가 성공하면 그쪽 실패 기록이 지워진다", async () => {
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(failed(500))
+      .mockResolvedValueOnce(failed(500))
+      .mockResolvedValueOnce(empty())
+      .mockResolvedValue(failed(500));
+    // a·b 실패, c 성공, d·e·f 실패 — 성공 뒤 실패 3개째(f)에서 쉰다
+    await askVideos(["a", "b", "c", "d", "e", "f"]);
+    expect(global.fetch).toHaveBeenCalledTimes(6);
+
+    await askVideos(["g"]);
+    expect(global.fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it("2분이 지나면 다시 묻고, 그 요청도 실패하면 바로 다시 2분 쉰다", async () => {
+    global.fetch = vi.fn().mockResolvedValue(failed(500));
+    await askVideos(["a", "b", "c"]);
+
+    vi.setSystemTime(START + PAUSE_MS);
+    await askVideos(["d"]);
+    expect(global.fetch).toHaveBeenCalledTimes(4);
+
+    vi.setSystemTime(START + 2 * PAUSE_MS - 1000);
+    await askVideos(["e"]);
+    expect(global.fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("2분 뒤 물어서 성공하면 다시 실패 한 번만으로는 쉬지 않는다", async () => {
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(failed(500))
+      .mockResolvedValueOnce(failed(500))
+      .mockResolvedValueOnce(failed(500))
+      .mockResolvedValueOnce(empty())
+      .mockResolvedValue(failed(500));
+    await askVideos(["a", "b", "c"]);
+
+    vi.setSystemTime(START + PAUSE_MS);
+    await askVideos(["d", "e", "f"]);
+    expect(global.fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it.each([
+    ["400(API 키 오류)", () => Promise.resolve(failed(400))],
+    ["403", () => Promise.resolve(failed(403))],
+    ["429", () => Promise.resolve(failed(429))],
+    ["500", () => Promise.resolve(failed(500))],
+    ["네트워크 오류", () => Promise.reject(new TypeError("network down"))],
+  ])("%s도 실패로 센다", async (_, respond) => {
+    global.fetch = vi.fn(respond);
+    await askVideos(["a", "b", "c", "d"]);
+    expect(global.fetch).toHaveBeenCalledTimes(3);
   });
 });
