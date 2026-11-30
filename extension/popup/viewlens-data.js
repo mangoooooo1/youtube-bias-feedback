@@ -182,14 +182,13 @@ const UNKNOWN_VIDEO_TITLE = "제목 없음";
 const nonEmpty = (s) => (typeof s === "string" && s.trim() ? s : null);
 
 /**
- * 영상 목록에 보여 줄 제목. 서버 메타데이터 제목 → 기록한 제목 → oEmbed로 받아 둔 제목 순.
+ * 영상 목록에 보여 줄 제목. 서버 메타데이터 제목 → 기록한 제목 순.
  * 기록한 제목은 탭 제목을 읽어 다른 영상 것이 붙었을 수 있어 서버 제목을 먼저 쓴다.
  */
-function videoTitle(v, { correctedTitles = {}, fetchedTitles = {} } = {}) {
+function videoTitle(v, { correctedTitles = {} } = {}) {
   return (
     nonEmpty(v.eventId ? correctedTitles[v.eventId] : null) ??
     nonEmpty(v.title) ??
-    nonEmpty(v.videoId ? fetchedTitles[v.videoId] : null) ??
     UNKNOWN_VIDEO_TITLE
   );
 }
@@ -273,8 +272,8 @@ function needsServerVideos(
  * @param {Array<object>} liveVideos - 진행 중인 세션의 영상 기록(video__ 키)
  * @param {string} dateKey - YYYY-MM-DD(KST)
  * @param {Record<string, string>} reasons - eventId → 서버 사유(VL.dayView().excludedReasons)
- * @param {{correctedTitles?: Record<string, string>, fetchedTitles?: Record<string, string|null>}} [titles]
- *   서버 메타데이터 제목(eventId →, VL.dayView().correctedTitles)·oEmbed 제목(videoId →)
+ * @param {{correctedTitles?: Record<string, string>}} [titles]
+ *   서버 메타데이터 제목(eventId →, VL.dayView().correctedTitles)
  * @param {Array<object>} [serverVideos] - 서버에서 받은 그날 목록(/api/viewing-summary/videos)
  * @returns {Array<{title: string, videoId: string|null, eventId: string|null, mark: string|null}>}
  */
