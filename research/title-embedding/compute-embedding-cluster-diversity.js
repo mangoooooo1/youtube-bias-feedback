@@ -15,8 +15,8 @@
  *      클러스터 배정(제목 -> clusterId) 원본도 별도 파일로 남긴다(ARI 비교용).
  *
  * 사용:
- *   node server/scripts/compute-embedding-cluster-diversity.js
- *   MODEL=Xenova/multilingual-e5-small K=8 SEED=1 node server/scripts/compute-embedding-cluster-diversity.js
+ *   node research/title-embedding/compute-embedding-cluster-diversity.js
+ *   MODEL=Xenova/multilingual-e5-small K=8 SEED=1 node research/title-embedding/compute-embedding-cluster-diversity.js
  *   (rating-sheet 파일은 output/ 안의 최신 것을 자동으로 찾는다. RATING_SHEET_PATH로 지정 가능)
  */
 const fs = require("fs");
@@ -230,8 +230,8 @@ async function main() {
     ({ pipeline } = require("@huggingface/transformers"));
   } catch {
     fail(
-      "'@huggingface/transformers' 패키지가 없습니다. server 디렉터리에서 " +
-        "'npm install @huggingface/transformers'를 실행한 뒤 다시 시도하세요.",
+      "'@huggingface/transformers' 패키지가 없습니다. research/title-embedding 디렉터리에서 " +
+        "'pnpm install --ignore-workspace'를 실행한 뒤 다시 시도하세요.",
     );
   }
 

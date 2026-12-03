@@ -1,0 +1,11 @@
+{
+  "name": "title-embedding",
+  "version": "1.0.0",
+  "private": true,
+  "description": "제목 임베딩 다양성 지표 검증 도구(운영 서버와 무관)",
+  "dependencies": {
+    "@huggingface/transformers": "4.2.0",
+    "better-sqlite3-multiple-ciphers": "12.9.0",
+    "dotenv": "17.4.2"
+  }
+}

@@ -7,9 +7,9 @@
  * 뒤바뀌어도(라벨 순서 무관) 실제 묶임이 얼마나 같은지를 정량화한다.
  *
  * 사용:
- *   FILE_A=server/scripts/output/embedding-...-k8-seed1-....json \
- *   FILE_B=server/scripts/output/embedding-...-k8-seed2-....json \
- *   node server/scripts/compare-cluster-stability.js
+ *   FILE_A=research/title-embedding/output/embedding-...-k8-seed1-....json \
+ *   FILE_B=research/title-embedding/output/embedding-...-k8-seed2-....json \
+ *   node research/title-embedding/compare-cluster-stability.js
  */
 const fs = require("fs");
 
