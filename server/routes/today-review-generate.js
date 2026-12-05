@@ -178,6 +178,7 @@ async function generateOnce(
     geminiMs,
     genCount,
     generatedAt,
+    inputSnapshot: aggregate.inputSnapshot,
   };
   // 이력을 못 남기면 최신본도 바꾸지 않는다. 최신본 upsert가 genCount로 건너뛰어도 응답으로는 나가므로 이력은 남긴다
   db.transaction(() => {

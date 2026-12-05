@@ -40,7 +40,10 @@ const {
   FALLBACK_RETRY_WINDOW_DAYS,
 } = require("../pipeline/study-constants");
 const { recordLlmCall, closeLlmMetrics } = require("../monitoring/llm-metrics");
-const { aggregateViewing } = require("../pipeline/viewing-aggregate");
+const {
+  aggregateViewing,
+  reviewInputSnapshot,
+} = require("../pipeline/viewing-aggregate");
 const { groupTitlesByCategory } = require("../pipeline/review-titles");
 const {
   PREFERRED_TITLE_SQL,
@@ -146,10 +149,8 @@ async function processPeriod({
   const eventsInRange = eventsInPeriod(allEvents, period);
   // 집계는 eventsInRange 전체(title 유무와 무관)로 계산하고, 제목 묶음에서만 제목 없는 영상이 빠진다.
   const periodDays = periodLengthDays(period);
-  const { aggregate, titleGroups } = aggregatePeriodEvents(
-    toEntries(db, eventsInRange),
-    periodDays,
-  );
+  const entries = toEntries(db, eventsInRange);
+  const { aggregate, titleGroups } = aggregatePeriodEvents(entries, periodDays);
   const categoryDistribution = aggregate.analysisDistribution;
   const { entropy, weightedEntropy } = aggregate;
   const weightedCategoryDistribution = aggregate.weightedDistribution;
@@ -242,6 +243,8 @@ async function processPeriod({
     failureReason,
     geminiMs,
     generatedAt: new Date().toISOString(),
+    // 이력에만 남긴다(그 구간 기록만, 이전 구간 비교 입력은 담지 않음)
+    inputSnapshot: JSON.stringify(reviewInputSnapshot(entries)),
   });
 
   return { llmStatus, failureReason };
@@ -306,12 +309,12 @@ async function run(db, apiKey, { recordMetric } = {}) {
       (anonymousId, periodIndex, periodStart, periodEnd, isBaseline, sessionCount,
        videoCount, categoryDistribution, entropy, weightedCategoryDistribution,
        weightedEntropy, validVideoCount, review, reviewTopic, source,
-       promptVersion, llmStatus, failureReason, geminiMs, generatedAt)
+       promptVersion, llmStatus, failureReason, geminiMs, generatedAt, inputSnapshot)
     VALUES
       (@anonymousId, @periodIndex, @periodStart, @periodEnd, @isBaseline, @sessionCount,
        @videoCount, @categoryDistribution, @entropy, @weightedCategoryDistribution,
        @weightedEntropy, @validVideoCount, @review, @reviewTopic, @source,
-       @promptVersion, @llmStatus, @failureReason, @geminiMs, @generatedAt)
+       @promptVersion, @llmStatus, @failureReason, @geminiMs, @generatedAt, @inputSnapshot)
   `);
   const savePeriodReview = db.transaction((row) => {
     insertPeriodReview.run(row);

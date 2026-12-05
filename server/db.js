@@ -42,6 +42,8 @@ function initializeDB() {
     addColumn("video_events", "entryHasList", "INTEGER");
     addColumn("video_events", "watchHasList", "INTEGER");
     addColumn("video_events", "watchStatsReceivedAt", "TEXT");
+    addColumn("period_review_versions", "inputSnapshot", "TEXT");
+    addColumn("today_review_versions", "inputSnapshot", "TEXT");
     assertLatestColumns();
     backfillPeriodReviewVersions();
     backfillTodayReviewVersions();
@@ -308,7 +310,9 @@ function execSchema() {
       failureReason                TEXT,
       geminiMs                     INTEGER,
       generatedAt                  TEXT    NOT NULL,
-      createdAt                    TEXT    DEFAULT (datetime('now'))  -- 이관된 행은 이관 시각이라 generatedAt보다 늦다
+      createdAt                    TEXT    DEFAULT (datetime('now')),  -- 이관된 행은 이관 시각이라 generatedAt보다 늦다
+      -- 계산에 들어간 그 구간 기록의 그때 값 JSON 배열(reviewInputSnapshot). 칸 도입 전 행·이관한 행은 NULL
+      inputSnapshot                TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_period_review_versions_participant_period
@@ -366,7 +370,9 @@ function execSchema() {
       geminiMs             INTEGER,
       genCount             INTEGER,
       generatedAt          TEXT    NOT NULL,
-      createdAt            TEXT    DEFAULT (datetime('now'))  -- 이관된 행은 이관 시각이라 generatedAt보다 늦다
+      createdAt            TEXT    DEFAULT (datetime('now')),  -- 이관된 행은 이관 시각이라 generatedAt보다 늦다
+      -- 계산에 들어간 그날 기록의 그때 값 JSON 배열(reviewInputSnapshot). 칸 도입 전 행·이관한 행은 NULL
+      inputSnapshot        TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_today_review_versions_participant_date

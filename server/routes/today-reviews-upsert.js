@@ -66,18 +66,24 @@ function upsertTodayReview(db, payload) {
   ).run({ ...toRow(payload), updatedAt: new Date().toISOString() });
 }
 
-/** 생성한 버전을 이력에 한 행 추가한다. 추가만 하고 고치거나 지우지 않는다. */
+/** 생성한 버전을 이력에 한 행 추가한다. 추가만 하고 고치거나 지우지 않는다. 입력 스냅샷은 이력에만 남긴다. */
 function insertTodayReviewVersion(db, payload) {
   db.prepare(
     `INSERT INTO today_review_versions
       (anonymousId, reviewDate, sessionId, sessionCount, videoCount, validVideoCount, timeSharePercents,
        categoryDistribution, entropy, review, reviewTopic, source, promptVersion, llmStatus, failureReason, geminiMs,
-       genCount, generatedAt)
+       genCount, generatedAt, inputSnapshot)
      VALUES
       (@anonymousId, @reviewDate, @sessionId, @sessionCount, @videoCount, @validVideoCount, @timeSharePercents,
        @categoryDistribution, @entropy, @review, @reviewTopic, @source, @promptVersion, @llmStatus, @failureReason, @geminiMs,
-       @genCount, @generatedAt)`,
-  ).run(toRow(payload));
+       @genCount, @generatedAt, @inputSnapshot)`,
+  ).run({
+    ...toRow(payload),
+    inputSnapshot:
+      payload.inputSnapshot != null
+        ? JSON.stringify(payload.inputSnapshot)
+        : null,
+  });
 }
 
 module.exports = { upsertTodayReview, insertTodayReviewVersion };
