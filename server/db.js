@@ -41,6 +41,7 @@ function initializeDB() {
     addColumn("video_events", "playedSeconds", "REAL");
     addColumn("video_events", "entryHasList", "INTEGER");
     addColumn("video_events", "watchHasList", "INTEGER");
+    addColumn("video_events", "watchStatsReceivedAt", "TEXT");
     assertLatestColumns();
     backfillPeriodReviewVersions();
   } catch (err) {
@@ -167,6 +168,8 @@ function execSchema() {
       playedSeconds  REAL, -- 실제로 재생이 진행된 시간(초). watchedSeconds에서 광고·버퍼링·절전처럼 재생 위치가 움직이지
                            -- 않은 시간을 뺀 값이고, 되감아 다시 본 부분도 센다. 측정 타당화·민감도 분석용이고
                            -- 화면·리뷰에는 쓰지 않는다. 옛 확장·잘못된 값이면 NULL
+      -- 위 PATCH 값 4개를 지금 값으로 처음 받은 시각(ISO). 같은 값을 다시 받으면 그대로, 칸 도입 전에 받은 값이면 NULL
+      watchStatsReceivedAt TEXT,
       -- durationSeconds를 통한 쇼츠 여부 판별이 신뢰성이 부족하다고 판단하여, URL 경로로 직접 판별한다.
       isShortsUrl INTEGER,
       -- 같은 탭에서 10분 넘게 멈췄다가 다시 재생해 새로 만든 기록이면 앞 기록의 eventId, 아니면 NULL
