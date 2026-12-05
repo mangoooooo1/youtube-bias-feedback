@@ -681,3 +681,94 @@ describe("PATCH /api/video-events/:eventId — 재생 구간 합(playedSeconds)"
     });
   });
 });
+
+describe("PATCH /api/video-events/:eventId — 시청 기록 수신 시각", () => {
+  const EARLIER = "2026-01-01T00:00:00.000Z";
+  const STATS = {
+    watchedSeconds: 120,
+    playbackRate: 1,
+    wasBackgrounded: 0,
+    playedSeconds: 110,
+  };
+
+  function receivedAt(eventId) {
+    return db
+      .prepare(
+        "SELECT watchStatsReceivedAt FROM video_events WHERE eventId = ?",
+      )
+      .get(eventId).watchStatsReceivedAt;
+  }
+
+  function setReceivedAt(eventId, value) {
+    db.prepare(
+      "UPDATE video_events SET watchStatsReceivedAt = ? WHERE eventId = ?",
+    ).run(value, eventId);
+  }
+
+  function patch(eventId, stats) {
+    return request(app)
+      .patch(`/api/video-events/${eventId}`)
+      .send({ anonymousId: "wiring-user", ...stats });
+  }
+
+  it("값을 받으면 받은 시각을 ISO 형식으로 남긴다(POST만 온 기록은 비어 있다)", async () => {
+    await request(app)
+      .post("/api/video-events")
+      .send(basePayload({ eventId: "recv-1" }));
+    expect(receivedAt("recv-1")).toBeNull();
+
+    const before = Date.now();
+    const res = await patch("recv-1", STATS);
+
+    expect(res.status).toBe(200);
+    const at = receivedAt("recv-1");
+    expect(at).toBe(new Date(at).toISOString());
+    expect(Date.parse(at)).toBeGreaterThanOrEqual(before);
+  });
+
+  it("같은 값을 다시 받으면 처음 받은 시각을 그대로 두고, 요청은 200으로 받는다", async () => {
+    await request(app)
+      .post("/api/video-events")
+      .send(basePayload({ eventId: "recv-2" }));
+    await patch("recv-2", STATS);
+    setReceivedAt("recv-2", EARLIER);
+
+    const res = await patch("recv-2", STATS);
+
+    expect(res.status).toBe(200);
+    expect(receivedAt("recv-2")).toBe(EARLIER);
+  });
+
+  it.each([
+    ["시청 시간", { watchedSeconds: 180 }],
+    ["배속", { playbackRate: 1.5 }],
+    ["백그라운드 여부", { wasBackgrounded: 1 }],
+    ["재생 구간 합", { playedSeconds: 150 }],
+    ["재생 구간 합이 빠져 null이 된 경우", { playedSeconds: undefined }],
+  ])("%s 하나만 바뀌어도 시각을 새로 남긴다", async (_, change) => {
+    await request(app)
+      .post("/api/video-events")
+      .send(basePayload({ eventId: "recv-3" }));
+    await patch("recv-3", STATS);
+    setReceivedAt("recv-3", EARLIER);
+
+    const res = await patch("recv-3", { ...STATS, ...change });
+
+    expect(res.status).toBe(200);
+    expect(Date.parse(receivedAt("recv-3"))).toBeGreaterThan(
+      Date.parse(EARLIER),
+    );
+  });
+
+  it("도입 전에 받아 시각이 없는 기록은 같은 값을 다시 받아도 시각을 비워 둔다", async () => {
+    await request(app)
+      .post("/api/video-events")
+      .send(basePayload({ eventId: "recv-4" }));
+    await patch("recv-4", STATS);
+    setReceivedAt("recv-4", null);
+
+    await patch("recv-4", STATS);
+
+    expect(receivedAt("recv-4")).toBeNull();
+  });
+});
