@@ -8,17 +8,19 @@
  * 사용:
  *   SOURCE_DB_PATH="C:\viewlens-data\backups\first\youtube_bias-20260908-080002.db" \
  *   DB_ENCRYPTION_KEY="..." \
- *   node server/scripts/profile-first-pilot-data.js
+ *   node research/title-embedding/profile-first-pilot-data.js
  *
  * 또는 첫 번째 인자로 경로 전달:
- *   DB_ENCRYPTION_KEY="..." node server/scripts/profile-first-pilot-data.js "C:\...\youtube_bias-....db"
+ *   DB_ENCRYPTION_KEY="..." node research/title-embedding/profile-first-pilot-data.js "C:\...\youtube_bias-....db"
  */
 const fs = require("fs");
 const path = require("path");
 const Database = require("better-sqlite3-multiple-ciphers");
 
 // cron·수동 실행 어느 쪽이든 server/.env를 명시적으로 불러온다(backup-db.js와 동일 이유).
-require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
+require("dotenv").config({
+  path: path.join(__dirname, "..", "..", "server", ".env"),
+});
 
 const SOURCE_DB_PATH = process.env.SOURCE_DB_PATH || process.argv[2];
 const DB_ENCRYPTION_KEY = process.env.DB_ENCRYPTION_KEY;

@@ -11,7 +11,7 @@
  * - 키 파일(.json)은 평정자에게 절대 보여주지 않는다. 채점 결과 취합 때만 사용한다.
  *
  * 사용:
- *   SOURCE_DB_PATH="..." DB_ENCRYPTION_KEY="..." node server/scripts/export-gold-standard-titles.js
+ *   SOURCE_DB_PATH="..." DB_ENCRYPTION_KEY="..." node research/title-embedding/export-gold-standard-titles.js
  *   (골드스탠다드 표본 파일은 output/ 안의 최신 gold-standard-sample-*.json을 자동으로 찾는다.
  *    다른 파일을 쓰려면 GOLD_STANDARD_SAMPLE_PATH로 지정)
  */
@@ -19,7 +19,9 @@ const fs = require("fs");
 const path = require("path");
 const Database = require("better-sqlite3-multiple-ciphers");
 
-require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
+require("dotenv").config({
+  path: path.join(__dirname, "..", "..", "server", ".env"),
+});
 
 const SOURCE_DB_PATH = process.env.SOURCE_DB_PATH || process.argv[2];
 const DB_ENCRYPTION_KEY = process.env.DB_ENCRYPTION_KEY;

@@ -902,6 +902,35 @@ describe("POST /api/sessions — 오늘 리뷰 생성 결과를 세션 행에 �
     expect(latest.llmStatus).toBe("success");
   });
 
+  // 늦게 온 세션 행이 실제로 그 리뷰를 전달한 세션이다(팝업 잠금 판정이 이 행을 쓴다)
+  it("세션 날짜가 도착한 날보다 이른 늦게 온 세션도 세션 행의 리뷰는 그대로 두고, 이력에 그 sessionId로 오늘 리뷰를 남긴다", async () => {
+    geminiResponses.push(geminiOk("게임", "오늘은 게임 영상을 보셨네요."));
+    insertTodayVideos("wiring-user", "late-s1");
+
+    // basePayload의 시작·종료 시각(2026-08-13)은 도착한 날보다 이르다
+    const res = await request(app)
+      .post("/api/sessions")
+      .send(basePayload({ sessionId: "late-s1" }));
+
+    expect(res.status).toBe(200);
+    const latest = db
+      .prepare("SELECT reviewDate FROM today_reviews WHERE anonymousId = ?")
+      .get("wiring-user");
+    expect(
+      db
+        .prepare(
+          "SELECT reviewDate, review FROM today_review_versions WHERE sessionId = ?",
+        )
+        .all("late-s1"),
+    ).toEqual([
+      {
+        reviewDate: latest.reviewDate,
+        review: "오늘은 게임 영상을 보셨네요.",
+      },
+    ]);
+    expect(sessionRow("late-s1").review).toBe("오늘은 게임 영상을 보셨네요.");
+  });
+
   function notifiedAt(sessionId) {
     return db
       .prepare("SELECT feedbackNotifiedAt FROM sessions WHERE sessionId = ?")

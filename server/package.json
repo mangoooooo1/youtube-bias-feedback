@@ -10,7 +10,6 @@
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.2.0",
     "better-sqlite3-multiple-ciphers": "12.9.0",
     "cors": "2.8.6",
     "dd-trace": "^6.16.0",

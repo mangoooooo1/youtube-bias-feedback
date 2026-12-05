@@ -21,13 +21,15 @@
  * 사용:
  *   SOURCE_DB_PATH="C:\viewlens-data\backups\first\youtube_bias-20260908-080002.db" \
  *   DB_ENCRYPTION_KEY="..." \
- *   node server/scripts/sample-embedding-validation-sessions.js
+ *   node research/title-embedding/sample-embedding-validation-sessions.js
  */
 const fs = require("fs");
 const path = require("path");
 const Database = require("better-sqlite3-multiple-ciphers");
 
-require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
+require("dotenv").config({
+  path: path.join(__dirname, "..", "..", "server", ".env"),
+});
 
 const SOURCE_DB_PATH = process.env.SOURCE_DB_PATH || process.argv[2];
 const DB_ENCRYPTION_KEY = process.env.DB_ENCRYPTION_KEY;

@@ -21,20 +21,11 @@ export default defineConfig({
         "extension/config.example.js",
         // 배포 zip에서 빠지는 개발용 디자인 도구(release-extension.yml의 --exclude "studio/*")
         "extension/studio/**",
-        // 연구자가 필요할 때 수동으로 한 번씩 돌리는 임베딩 검증·평정 분석 스크립트
+        // 연구자가 필요할 때 수동으로 한 번씩 돌리는 분석 스크립트
         // 프로덕션 파이프라인(cron)에서 호출되지 않아 자동 테스트 대상이 아니다.
-        "server/scripts/analyze-human-ratings.js",
-        "server/scripts/average-embedding-seeds.js",
-        "server/scripts/compare-cluster-stability.js",
-        "server/scripts/compare-diversity-metrics.js",
-        "server/scripts/compute-embedding-cluster-diversity.js",
         "server/scripts/compute-referrer-composition-trend.js",
         "server/scripts/compute-feedback-engagement-correlation.js",
         "server/scripts/select-interview-candidates.js",
-        "server/scripts/export-gold-standard-titles.js",
-        "server/scripts/format-for-google-form.js",
-        "server/scripts/profile-first-pilot-data.js",
-        "server/scripts/sample-embedding-validation-sessions.js",
       ],
       reporter: ["text", "json-summary", "html"],
       // 실측치보다 2%p 낮게(소수점 버림) 잡은 회귀 방지용 바닥선. 전역은 2026-10-19 실측(88.67/86.92/89.23/89.35) 기준.

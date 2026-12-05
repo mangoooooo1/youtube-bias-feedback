@@ -123,6 +123,74 @@ describe("period_review_versions — 기간 리뷰 생성 이력(append-only)", 
   });
 });
 
+describe("today_review_versions — 오늘 리뷰 생성 이력(append-only)", () => {
+  function upsertLatest(anonymousId, { review, genCount, generatedAt }) {
+    db.prepare(
+      `INSERT INTO today_reviews (anonymousId, reviewDate, review, genCount, generatedAt)
+       VALUES (?, '2026-12-01', ?, ?, ?)
+       ON CONFLICT(anonymousId, reviewDate) DO UPDATE SET
+         review = excluded.review, genCount = excluded.genCount, generatedAt = excluded.generatedAt`,
+    ).run(anonymousId, review, genCount, generatedAt);
+  }
+
+  function versions(anonymousId) {
+    return db
+      .prepare(
+        "SELECT reviewDate, sessionId, review, genCount, generatedAt FROM today_review_versions WHERE anonymousId = ? ORDER BY generatedAt",
+      )
+      .all(anonymousId);
+  }
+
+  it("이력 테이블이 없던 기존 DB에 테이블을 붙이고, 최신본은 지우지 않은 채 sessionId 없이 이력으로 옮긴다", () => {
+    db.exec("DROP TABLE IF EXISTS today_review_versions");
+    upsertLatest("backfill-today", {
+      review: "기존 리뷰",
+      genCount: 3,
+      generatedAt: "2026-12-01T12:00:00.000Z",
+    });
+
+    initializeDB();
+
+    expect(
+      db
+        .prepare(
+          "SELECT review, genCount FROM today_reviews WHERE anonymousId = ?",
+        )
+        .get("backfill-today"),
+    ).toEqual({ review: "기존 리뷰", genCount: 3 });
+    expect(versions("backfill-today")).toEqual([
+      {
+        reviewDate: "2026-12-01",
+        sessionId: null,
+        review: "기존 리뷰",
+        genCount: 3,
+        generatedAt: "2026-12-01T12:00:00.000Z",
+      },
+    ]);
+  });
+
+  it("여러 번 기동해도 같은 최신본을 두 번 넣지 않고, 덮어쓴 최신본의 이전 버전은 이력에 남는다", () => {
+    upsertLatest("replaced-today", {
+      review: "첫 리뷰",
+      genCount: 1,
+      generatedAt: "2026-12-01T03:00:00.000Z",
+    });
+    initializeDB();
+    initializeDB();
+    upsertLatest("replaced-today", {
+      review: "두 번째 리뷰",
+      genCount: 2,
+      generatedAt: "2026-12-01T05:00:00.000Z",
+    });
+    initializeDB();
+
+    expect(versions("replaced-today").map((v) => v.review)).toEqual([
+      "첫 리뷰",
+      "두 번째 리뷰",
+    ]);
+  });
+});
+
 describe("video_events 인덱스", () => {
   it("참여자별 영상 기록 조회가 (anonymousId, watchedAt) 인덱스를 쓴다", () => {
     initializeDB();
@@ -155,15 +223,18 @@ describe("video_events 인덱스", () => {
 // 2차 테스트·본 연구 중에는 DB를 다시 만들 수 없어, 새 열은 기존 행을 지킨 채 추가돼야 한다
 describe("initializeDB — today_reviews.timeSharePercents 소급 추가", () => {
   it("열이 없는 기존 today_reviews에 열을 추가하고, 기존 행은 값 없이 그대로 남긴다", () => {
+    // 지금 스키마에서 이 열만 뺀 표(실제 옛 DB와 같은 모양)
+    const keep = db
+      .prepare("PRAGMA table_info(today_reviews)")
+      .all()
+      .map((c) => c.name)
+      .filter((name) => name !== "timeSharePercents")
+      .join(", ");
+    db.exec(
+      `CREATE TABLE old_today_reviews AS SELECT ${keep} FROM today_reviews WHERE 0`,
+    );
     db.exec("DROP TABLE today_reviews");
-    db.exec(`CREATE TABLE today_reviews (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      anonymousId TEXT NOT NULL,
-      reviewDate TEXT NOT NULL,
-      validVideoCount INTEGER,
-      review TEXT,
-      generatedAt TEXT NOT NULL
-    )`);
+    db.exec("ALTER TABLE old_today_reviews RENAME TO today_reviews");
     db.prepare(
       `INSERT INTO today_reviews (anonymousId, reviewDate, validVideoCount, review, generatedAt)
        VALUES ('a1', '2026-10-25', 1, '기존 리뷰', '2026-10-25T21:07:00Z')`,
@@ -369,6 +440,104 @@ describe("initializeDB — video_events.playedSeconds 소급 추가", () => {
       .map((c) => c.name);
     expect(columns).toContain("playedSeconds");
   });
+});
+
+describe("initializeDB — video_events.watchStatsReceivedAt 소급 추가", () => {
+  it("열이 없는 기존 video_events에 열을 추가하고, 기존 행은 값 없이 그대로 남긴다", () => {
+    const keep = db
+      .prepare("PRAGMA table_info(video_events)")
+      .all()
+      .map((c) => c.name)
+      .filter((name) => name !== "watchStatsReceivedAt")
+      .join(", ");
+    db.exec(
+      `CREATE TABLE old_video_events AS SELECT ${keep} FROM video_events WHERE 0`,
+    );
+    db.exec("DROP TABLE video_events");
+    db.exec("ALTER TABLE old_video_events RENAME TO video_events");
+    db.prepare(
+      `INSERT INTO video_events (eventId, anonymousId, videoId, watchedAt, watchedSeconds)
+       VALUES ('e1', 'a1', 'v1', '2026-12-01T12:00:00.000Z', 42)`,
+    ).run();
+    try {
+      initializeDB();
+
+      expect(db.prepare("SELECT * FROM video_events").all()).toEqual([
+        expect.objectContaining({
+          eventId: "e1",
+          watchedSeconds: 42,
+          watchStatsReceivedAt: null,
+        }),
+      ]);
+    } finally {
+      db.exec("DROP TABLE video_events");
+      initializeDB();
+    }
+  });
+
+  it("새로 만든 DB의 video_events에도 열이 있다", () => {
+    const columns = db
+      .prepare("PRAGMA table_info(video_events)")
+      .all()
+      .map((c) => c.name);
+    expect(columns).toContain("watchStatsReceivedAt");
+  });
+});
+
+describe("initializeDB — 리뷰 이력의 inputSnapshot 소급 추가", () => {
+  it.each([
+    [
+      "period_review_versions",
+      `INSERT INTO period_review_versions (anonymousId, periodIndex, periodStart, periodEnd, isBaseline, review, generatedAt)
+       VALUES ('snap-old', 1, '2026-06-01', '2026-06-04', 0, '옛 리뷰', '2026-06-05T04:00:00.000Z')`,
+    ],
+    [
+      "today_review_versions",
+      `INSERT INTO today_review_versions (anonymousId, reviewDate, review, generatedAt)
+       VALUES ('snap-old', '2026-12-01', '옛 리뷰', '2026-12-01T12:00:00.000Z')`,
+    ],
+  ])(
+    "열이 없는 기존 %s에 열을 추가하고, 기존 행은 값 없이 그대로 남긴다",
+    (table, insertSql) => {
+      const keep = db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((c) => c.name)
+        .filter((name) => name !== "inputSnapshot")
+        .join(", ");
+      db.exec(
+        `CREATE TABLE old_versions AS SELECT ${keep} FROM ${table} WHERE 0`,
+      );
+      db.exec(`DROP TABLE ${table}`);
+      db.exec(`ALTER TABLE old_versions RENAME TO ${table}`);
+      db.prepare(insertSql).run();
+      try {
+        initializeDB();
+
+        expect(
+          db
+            .prepare(
+              `SELECT review, inputSnapshot FROM ${table} WHERE anonymousId = 'snap-old'`,
+            )
+            .all(),
+        ).toEqual([{ review: "옛 리뷰", inputSnapshot: null }]);
+      } finally {
+        db.exec(`DROP TABLE ${table}`);
+        initializeDB();
+      }
+    },
+  );
+
+  it.each(["period_review_versions", "today_review_versions"])(
+    "새로 만든 DB의 %s에도 열이 있다",
+    (table) => {
+      const columns = db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((c) => c.name);
+      expect(columns).toContain("inputSnapshot");
+    },
+  );
 });
 
 describe("initializeDB — 예전 스키마 DB 감지", () => {

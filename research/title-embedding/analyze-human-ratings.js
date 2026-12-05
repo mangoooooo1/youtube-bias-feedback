@@ -13,7 +13,7 @@
  *   — 검증방법론 문서 4.2절의 준거타당도 확인 단계.
  *
  * 사용:
- *   CSV_PATH="C:\...\설문지 응답 시트1.csv" SELF_NAME="박혜린" node server/scripts/analyze-human-ratings.js
+ *   CSV_PATH="C:\...\설문지 응답 시트1.csv" SELF_NAME="박혜린" node research/title-embedding/analyze-human-ratings.js
  *   (SELF_NAME을 생략하면 전부 외부 평정자로 취급하고 경고를 남긴다)
  */
 const fs = require("fs");
