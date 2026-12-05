@@ -5,6 +5,7 @@ import {
   mergeResumedWatches,
   aggregateViewing,
   aggregateViewingByDay,
+  reviewInputSnapshot,
 } from "../../pipeline/viewing-aggregate.js";
 
 // 유튜브 categoryId — 10 음악, 17 스포츠, 20 게임
@@ -671,5 +672,116 @@ describe("mergeResumedWatches — 합친 시청의 속성", () => {
   it("연결된 기록이 없으면 받은 목록을 그대로 돌려준다", () => {
     const entries = [first, { ...next, resumedFromEventId: null }];
     expect(mergeResumedWatches(entries)).toBe(entries);
+  });
+});
+
+describe("reviewInputSnapshot — 리뷰 이력에 남기는 입력 스냅샷", () => {
+  const at = (minute) => `2026-03-10T01:${String(minute).padStart(2, "0")}:00Z`;
+
+  it("기록마다 나중에 바뀔 수 있는 집계 입력과 그 시청의 판정을 담고, 제목·본 시각 등은 담지 않는다", () => {
+    const entries = [
+      {
+        ...video({ eventId: "e1", watchedAt: at(0) }),
+        title: "음악 영상",
+        sessionId: "s1",
+        wasBackgrounded: 0,
+      },
+      short({ eventId: "e2", watchedAt: at(10) }),
+      video({ eventId: "e3", categoryId: null, watchedAt: at(20) }),
+      video({ eventId: "e4", watchedSeconds: null, watchedAt: at(30) }),
+    ];
+
+    expect(reviewInputSnapshot(entries)).toEqual([
+      {
+        eventId: "e1",
+        resumedFromEventId: null,
+        watchedSeconds: 300,
+        wasBackgrounded: 0,
+        categoryId: MUSIC,
+        durationSeconds: 600,
+        reason: null,
+      },
+      {
+        eventId: "e2",
+        resumedFromEventId: null,
+        watchedSeconds: 5,
+        wasBackgrounded: null,
+        categoryId: MUSIC,
+        durationSeconds: 600,
+        reason: EXCLUDED_REASONS.SHORT,
+      },
+      {
+        eventId: "e3",
+        resumedFromEventId: null,
+        watchedSeconds: 300,
+        wasBackgrounded: null,
+        categoryId: null,
+        durationSeconds: 600,
+        reason: EXCLUDED_REASONS.UNCATEGORIZED,
+      },
+      {
+        eventId: "e4",
+        resumedFromEventId: null,
+        watchedSeconds: null,
+        wasBackgrounded: null,
+        categoryId: MUSIC,
+        durationSeconds: 600,
+        reason: EXCLUDED_REASONS.PENDING_TIME,
+      },
+    ]);
+  });
+
+  it("이어 본 기록은 묶음 전체의 판정을 조각마다 똑같이 적는다", () => {
+    const snapshot = reviewInputSnapshot([
+      // 20초 + 20초 → 합쳐서 유효
+      video({ eventId: "a1", watchedSeconds: 20, watchedAt: at(0) }),
+      {
+        ...video({ eventId: "a2", watchedSeconds: 20, watchedAt: at(20) }),
+        resumedFromEventId: "a1",
+      },
+      // 3초 + 3초 → 합쳐도 잠깐 봄
+      short({ eventId: "b1", watchedSeconds: 3, watchedAt: at(30) }),
+      {
+        ...short({ eventId: "b2", watchedSeconds: 3, watchedAt: at(50) }),
+        resumedFromEventId: "b1",
+      },
+    ]);
+
+    expect(snapshot.map((s) => [s.eventId, s.reason])).toEqual([
+      ["a1", null],
+      ["a2", null],
+      ["b1", EXCLUDED_REASONS.SHORT],
+      ["b2", EXCLUDED_REASONS.SHORT],
+    ]);
+    expect(snapshot[1].resumedFromEventId).toBe("a1");
+  });
+
+  it("스냅샷을 그대로 aggregateViewing에 넣으면 원래 기록과 같은 집계가 나온다", () => {
+    const HOUR = 3600;
+    const entries = [
+      video({ eventId: "m1", watchedAt: at(0) }),
+      // 백그라운드 10시간(길이 7시간) — 3시간 상한
+      {
+        ...video({
+          eventId: "g1",
+          categoryId: GAME,
+          durationSeconds: 7 * HOUR,
+          watchedSeconds: 10 * HOUR,
+          watchedAt: at(10),
+        }),
+        wasBackgrounded: 1,
+      },
+      short({ eventId: "s1", categoryId: SPORTS, watchedAt: at(20) }),
+      video({ eventId: "u1", categoryId: null, watchedAt: at(30) }),
+      video({ eventId: "r1", watchedSeconds: 20, watchedAt: at(40) }),
+      {
+        ...video({ eventId: "r2", watchedSeconds: 20, watchedAt: at(50) }),
+        resumedFromEventId: "r1",
+      },
+    ];
+
+    expect(aggregateViewing(reviewInputSnapshot(entries))).toEqual(
+      aggregateViewing(entries),
+    );
   });
 });

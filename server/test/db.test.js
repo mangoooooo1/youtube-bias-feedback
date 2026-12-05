@@ -484,6 +484,62 @@ describe("initializeDB — video_events.watchStatsReceivedAt 소급 추가", () 
   });
 });
 
+describe("initializeDB — 리뷰 이력의 inputSnapshot 소급 추가", () => {
+  it.each([
+    [
+      "period_review_versions",
+      `INSERT INTO period_review_versions (anonymousId, periodIndex, periodStart, periodEnd, isBaseline, review, generatedAt)
+       VALUES ('snap-old', 1, '2026-06-01', '2026-06-04', 0, '옛 리뷰', '2026-06-05T04:00:00.000Z')`,
+    ],
+    [
+      "today_review_versions",
+      `INSERT INTO today_review_versions (anonymousId, reviewDate, review, generatedAt)
+       VALUES ('snap-old', '2026-12-01', '옛 리뷰', '2026-12-01T12:00:00.000Z')`,
+    ],
+  ])(
+    "열이 없는 기존 %s에 열을 추가하고, 기존 행은 값 없이 그대로 남긴다",
+    (table, insertSql) => {
+      const keep = db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((c) => c.name)
+        .filter((name) => name !== "inputSnapshot")
+        .join(", ");
+      db.exec(
+        `CREATE TABLE old_versions AS SELECT ${keep} FROM ${table} WHERE 0`,
+      );
+      db.exec(`DROP TABLE ${table}`);
+      db.exec(`ALTER TABLE old_versions RENAME TO ${table}`);
+      db.prepare(insertSql).run();
+      try {
+        initializeDB();
+
+        expect(
+          db
+            .prepare(
+              `SELECT review, inputSnapshot FROM ${table} WHERE anonymousId = 'snap-old'`,
+            )
+            .all(),
+        ).toEqual([{ review: "옛 리뷰", inputSnapshot: null }]);
+      } finally {
+        db.exec(`DROP TABLE ${table}`);
+        initializeDB();
+      }
+    },
+  );
+
+  it.each(["period_review_versions", "today_review_versions"])(
+    "새로 만든 DB의 %s에도 열이 있다",
+    (table) => {
+      const columns = db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((c) => c.name);
+      expect(columns).toContain("inputSnapshot");
+    },
+  );
+});
+
 describe("initializeDB — 예전 스키마 DB 감지", () => {
   // 인덱스가 없는 새 열은 CREATE TABLE IF NOT EXISTS로 추가되지 않고 오류도 나지 않는다.
   // 재생성을 잊고 배포하면 서버는 뜨고 오늘 리뷰만 조용히 실패하므로, 시작 단계에서 막는다.

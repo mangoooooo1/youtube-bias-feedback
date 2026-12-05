@@ -75,7 +75,8 @@ function createTestDb() {
       failureReason TEXT,
       geminiMs INTEGER,
       genCount INTEGER,
-      generatedAt TEXT NOT NULL
+      generatedAt TEXT NOT NULL,
+      inputSnapshot TEXT
     );
   `);
   return db;
@@ -365,6 +366,28 @@ describe("generate-daily-today-reviews run", () => {
         llmStatus: "success",
         review: "관찰 문장",
       },
+    ]);
+  });
+
+  it("자정 배치가 만든 버전의 입력 스냅샷에는 그날 본 기록만 담는다", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const db = createTestDb();
+    addParticipant(db, "con", "CON");
+    addVideo(db, "con", "2026-03-10T09:00:00+09:00");
+    const dayEventId = `e-${seq}`;
+    // 크론 이후(오늘) 본 기록은 어제 버전의 입력이 아니다
+    addVideo(db, "con", "2026-03-11T00:10:00+09:00");
+    global.fetch = vi.fn().mockResolvedValue(geminiOk());
+
+    await runAt(db);
+
+    const { inputSnapshot } = db
+      .prepare(
+        "SELECT inputSnapshot FROM today_review_versions WHERE anonymousId = ? AND reviewDate = '2026-03-10'",
+      )
+      .get("con");
+    expect(JSON.parse(inputSnapshot).map((s) => s.eventId)).toEqual([
+      dayEventId,
     ]);
   });
 });

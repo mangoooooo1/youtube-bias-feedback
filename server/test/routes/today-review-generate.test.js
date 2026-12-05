@@ -3,6 +3,8 @@ process.env.TZ = "Asia/Seoul";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import Database from "better-sqlite3-multiple-ciphers";
 import { generateAndStoreTodayReview } from "../../routes/today-review-generate.js";
+import { aggregateViewing } from "../../pipeline/viewing-aggregate.js";
+import { sharePercents } from "../../pipeline/review-prompt-format.js";
 
 function createTestDb() {
   const db = new Database(":memory:");
@@ -67,7 +69,8 @@ function createTestDb() {
       failureReason TEXT,
       geminiMs INTEGER,
       genCount INTEGER,
-      generatedAt TEXT NOT NULL
+      generatedAt TEXT NOT NULL,
+      inputSnapshot TEXT
     );
   `);
   return db;
@@ -1132,5 +1135,189 @@ describe("generateAndStoreTodayReview — 생성 이력(today_review_versions)",
         )
         .get("atomic"),
     ).toEqual({ genCount: 1, review: "첫 리뷰" });
+  });
+});
+
+describe("generateAndStoreTodayReview — 이력의 입력 스냅샷", () => {
+  const NOW = new Date("2026-03-10T20:00:00+09:00");
+  const HOUR = 3600;
+
+  function addEvent(
+    db,
+    anonymousId,
+    {
+      eventId,
+      watchedAt = "2026-03-10T10:00:00+09:00",
+      watchedSeconds = 300,
+      wasBackgrounded = 0,
+      resumedFromEventId = null,
+      categoryId = "10",
+      durationSeconds = 600,
+      withMetadata = true,
+    },
+  ) {
+    const videoId = `vid-${eventId}`;
+    if (withMetadata) {
+      db.prepare(
+        "INSERT INTO video_metadata (videoId, categoryId, durationSeconds) VALUES (?, ?, ?)",
+      ).run(videoId, categoryId, durationSeconds);
+    }
+    db.prepare(
+      `INSERT INTO video_events (eventId, resumedFromEventId, anonymousId, videoId, sessionId, title, watchedAt, watchedSeconds, wasBackgrounded)
+       VALUES (?, ?, ?, ?, 's1', '영상', ?, ?, ?)`,
+    ).run(
+      eventId,
+      resumedFromEventId,
+      anonymousId,
+      videoId,
+      watchedAt,
+      watchedSeconds,
+      wasBackgrounded,
+    );
+  }
+
+  function generate(db, anonymousId) {
+    return generateAndStoreTodayReview(db, {
+      anonymousId,
+      apiKey: undefined,
+      now: NOW,
+      recordMetric: vi.fn(),
+    });
+  }
+
+  function versionRows(db, anonymousId) {
+    return db
+      .prepare(
+        "SELECT validVideoCount, timeSharePercents, inputSnapshot FROM today_review_versions WHERE anonymousId = ? ORDER BY id",
+      )
+      .all(anonymousId)
+      .map((row) => ({ ...row, snapshot: JSON.parse(row.inputSnapshot) }));
+  }
+
+  function recomputed(snapshot) {
+    const aggregate = aggregateViewing(snapshot);
+    return {
+      validVideoCount: aggregate.confirmedCount,
+      timeSharePercents: sharePercents(aggregate),
+    };
+  }
+
+  it("버전 행의 스냅샷만으로 다시 계산한 유효 영상 수·정수 %가 그 행의 값과 같다", async () => {
+    const db = createTestDb();
+    const id = "recompute";
+    addEvent(db, id, { eventId: "music" });
+    addEvent(db, id, {
+      eventId: "bg-game",
+      watchedAt: "2026-03-10T10:05:00+09:00",
+      categoryId: "20",
+      durationSeconds: 7 * HOUR,
+      watchedSeconds: 10 * HOUR,
+      wasBackgrounded: 1,
+    });
+    addEvent(db, id, {
+      eventId: "short",
+      watchedAt: "2026-03-10T10:10:00+09:00",
+      watchedSeconds: 5,
+    });
+    addEvent(db, id, {
+      eventId: "no-meta",
+      watchedAt: "2026-03-10T10:15:00+09:00",
+      withMetadata: false,
+    });
+    addEvent(db, id, {
+      eventId: "part-1",
+      watchedAt: "2026-03-10T11:00:00+09:00",
+      watchedSeconds: 20,
+    });
+    addEvent(db, id, {
+      eventId: "part-2",
+      watchedAt: "2026-03-10T11:20:00+09:00",
+      watchedSeconds: 20,
+      resumedFromEventId: "part-1",
+    });
+    // 어제 본 기록은 오늘 리뷰 입력이 아니다
+    addEvent(db, id, {
+      eventId: "yesterday",
+      watchedAt: "2026-03-09T10:00:00+09:00",
+    });
+
+    await generate(db, id);
+
+    const [row] = versionRows(db, id);
+    expect(row.snapshot.map((s) => s.eventId)).toEqual([
+      "music",
+      "bg-game",
+      "short",
+      "no-meta",
+      "part-1",
+      "part-2",
+    ]);
+    expect(recomputed(row.snapshot)).toEqual({
+      validVideoCount: row.validVideoCount,
+      timeSharePercents: JSON.parse(row.timeSharePercents),
+    });
+  });
+
+  it("생성 뒤 시청 시간이 바뀌고 기록이 늦게 와도, 앞 버전 스냅샷은 그대로이고 새 버전에만 반영된다", async () => {
+    const db = createTestDb();
+    const id = "later-change";
+    addEvent(db, id, { eventId: "first", watchedSeconds: 300 });
+    await generate(db, id);
+    // 체크포인트 값으로 만든 뒤 최종값이 오고, 늦게 온 기록이 더해짐
+    db.prepare(
+      "UPDATE video_events SET watchedSeconds = 500, wasBackgrounded = 1 WHERE eventId = 'first'",
+    ).run();
+    addEvent(db, id, {
+      eventId: "late",
+      watchedAt: "2026-03-10T09:00:00+09:00",
+      categoryId: "20",
+    });
+
+    await generate(db, id);
+
+    const [before, after] = versionRows(db, id);
+    expect(before.snapshot).toEqual([
+      expect.objectContaining({
+        eventId: "first",
+        watchedSeconds: 300,
+        wasBackgrounded: 0,
+      }),
+    ]);
+    expect(after.snapshot).toEqual([
+      expect.objectContaining({ eventId: "late" }),
+      expect.objectContaining({
+        eventId: "first",
+        watchedSeconds: 500,
+        wasBackgrounded: 1,
+      }),
+    ]);
+  });
+
+  it("메타데이터가 나중에 채워져도 앞 버전 스냅샷으로 다시 계산한 값은 그 버전 값 그대로다", async () => {
+    const db = createTestDb();
+    const id = "late-meta";
+    addEvent(db, id, { eventId: "music" });
+    addEvent(db, id, {
+      eventId: "pending-meta",
+      watchedAt: "2026-03-10T10:05:00+09:00",
+      withMetadata: false,
+    });
+    await generate(db, id);
+    // 세션 재전송 등으로 메타데이터가 뒤늦게 들어옴
+    db.prepare(
+      "INSERT INTO video_metadata (videoId, categoryId, durationSeconds) VALUES ('vid-pending-meta', '20', 600)",
+    ).run();
+
+    const [row] = versionRows(db, id);
+
+    expect(row.snapshot[1]).toMatchObject({
+      eventId: "pending-meta",
+      categoryId: null,
+      reason: "uncategorized",
+    });
+    expect(recomputed(row.snapshot).timeSharePercents).toEqual(
+      JSON.parse(row.timeSharePercents),
+    );
+    expect(JSON.parse(row.timeSharePercents)).toEqual({ 음악: 100 });
   });
 });
