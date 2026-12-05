@@ -48,6 +48,27 @@ function createTestDb() {
     );
     CREATE UNIQUE INDEX idx_today_reviews_participant_date
       ON today_reviews(anonymousId, reviewDate);
+    CREATE TABLE today_review_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      anonymousId TEXT NOT NULL,
+      reviewDate TEXT NOT NULL,
+      sessionId TEXT,
+      sessionCount INTEGER,
+      videoCount INTEGER,
+      validVideoCount INTEGER,
+      timeSharePercents TEXT,
+      categoryDistribution TEXT,
+      entropy REAL,
+      review TEXT,
+      reviewTopic TEXT,
+      source TEXT,
+      promptVersion TEXT,
+      llmStatus TEXT,
+      failureReason TEXT,
+      geminiMs INTEGER,
+      genCount INTEGER,
+      generatedAt TEXT NOT NULL
+    );
   `);
   return db;
 }
@@ -952,5 +973,164 @@ describe("generateAndStoreTodayReview — 백그라운드 전환 기록의 시�
       .get("bg");
     expect(JSON.parse(row.timeSharePercents)).toEqual({ 게임: 75, 음악: 25 });
     db.close();
+  });
+});
+
+describe("generateAndStoreTodayReview — 생성 이력(today_review_versions)", () => {
+  const NOW = new Date("2026-03-10T20:00:00+09:00");
+  // 최신본과 이력이 함께 가진 열
+  const SHARED_COLUMNS = `anonymousId, reviewDate, sessionCount, videoCount, validVideoCount,
+    timeSharePercents, categoryDistribution, entropy, review, reviewTopic, source,
+    promptVersion, llmStatus, failureReason, geminiMs, genCount, generatedAt`;
+
+  function geminiReplies(...feedbacks) {
+    const fetch = vi.fn();
+    for (const feedback of feedbacks) {
+      fetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ topic: "음악", feedback }) }],
+              },
+            },
+          ],
+        }),
+      });
+    }
+    return fetch;
+  }
+
+  function generate(db, anonymousId, extra = {}) {
+    return generateAndStoreTodayReview(db, {
+      anonymousId,
+      apiKey: "fake-key",
+      now: NOW,
+      recordMetric: vi.fn(),
+      ...extra,
+    });
+  }
+
+  function versions(db, anonymousId) {
+    return db
+      .prepare(
+        "SELECT * FROM today_review_versions WHERE anonymousId = ? ORDER BY id",
+      )
+      .all(anonymousId);
+  }
+
+  it("두 번 생성하면 today_reviews에는 최신본 하나, 이력에는 두 행이 남고 앞 버전 문장도 남는다", async () => {
+    const db = createTestDb();
+    insertWatchedVideos(db, {
+      anonymousId: "twice",
+      watchedAt: "2026-03-10T10:00:00+09:00",
+    });
+    global.fetch = geminiReplies("첫 리뷰", "두 번째 리뷰");
+    await generate(db, "twice");
+    insertWatchedVideos(db, {
+      anonymousId: "twice",
+      watchedAt: "2026-03-10T11:00:00+09:00",
+      category: "게임",
+    });
+
+    await generate(db, "twice");
+
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS c FROM today_reviews WHERE anonymousId = ?",
+        )
+        .get("twice").c,
+    ).toBe(1);
+    expect(versions(db, "twice").map((v) => [v.genCount, v.review])).toEqual([
+      [1, "첫 리뷰"],
+      [2, "두 번째 리뷰"],
+    ]);
+  });
+
+  it("이력 행은 그때 저장한 최신본과 같은 값을 담는다", async () => {
+    const db = createTestDb();
+    insertWatchedVideos(db, {
+      anonymousId: "same-values",
+      watchedAt: "2026-03-10T10:00:00+09:00",
+      count: 2,
+    });
+    insertWatchedVideos(db, {
+      anonymousId: "same-values",
+      watchedAt: "2026-03-10T10:20:00+09:00",
+      category: "게임",
+    });
+    insertShortVideo(db, "same-values", "2026-03-10T10:30:00+09:00");
+    global.fetch = geminiReplies("관찰 문장");
+
+    await generate(db, "same-values");
+
+    const select = (table) =>
+      db
+        .prepare(`SELECT ${SHARED_COLUMNS} FROM ${table} WHERE anonymousId = ?`)
+        .all("same-values");
+    expect(select("today_review_versions")).toEqual(select("today_reviews"));
+  });
+
+  it("다시 만들 필요가 없어 건너뛰면 이력도 늘지 않는다", async () => {
+    const db = createTestDb();
+    insertWatchedVideos(db, {
+      anonymousId: "skip",
+      watchedAt: "2026-03-10T10:00:00+09:00",
+    });
+    global.fetch = geminiReplies("첫 리뷰");
+    await generate(db, "skip");
+
+    const skipped = await generate(db, "skip");
+
+    expect(skipped).toBeNull();
+    expect(versions(db, "skip")).toHaveLength(1);
+  });
+
+  it("세션 저장이 일으킨 생성은 그 sessionId를, 세션 없이 부른 생성(자정 배치)은 NULL을 남긴다", async () => {
+    const db = createTestDb();
+    insertWatchedVideos(db, {
+      anonymousId: "by-path",
+      watchedAt: "2026-03-10T10:00:00+09:00",
+    });
+    global.fetch = geminiReplies("세션 리뷰", "배치 리뷰");
+    await generate(db, "by-path", { sessionId: "late-session" });
+    insertWatchedVideos(db, {
+      anonymousId: "by-path",
+      watchedAt: "2026-03-10T11:00:00+09:00",
+    });
+
+    await generate(db, "by-path");
+
+    expect(versions(db, "by-path").map((v) => v.sessionId)).toEqual([
+      "late-session",
+      null,
+    ]);
+  });
+
+  it("이력을 남기지 못하면 최신본도 바꾸지 않는다(한 트랜잭션)", async () => {
+    const db = createTestDb();
+    insertWatchedVideos(db, {
+      anonymousId: "atomic",
+      watchedAt: "2026-03-10T10:00:00+09:00",
+    });
+    global.fetch = geminiReplies("첫 리뷰", "두 번째 리뷰");
+    await generate(db, "atomic");
+    db.exec("DROP TABLE today_review_versions");
+    insertWatchedVideos(db, {
+      anonymousId: "atomic",
+      watchedAt: "2026-03-10T11:00:00+09:00",
+    });
+
+    await expect(generate(db, "atomic")).rejects.toThrow(/no such table/);
+
+    expect(
+      db
+        .prepare(
+          "SELECT genCount, review FROM today_reviews WHERE anonymousId = ?",
+        )
+        .get("atomic"),
+    ).toEqual({ genCount: 1, review: "첫 리뷰" });
   });
 });

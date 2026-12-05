@@ -123,6 +123,74 @@ describe("period_review_versions — 기간 리뷰 생성 이력(append-only)", 
   });
 });
 
+describe("today_review_versions — 오늘 리뷰 생성 이력(append-only)", () => {
+  function upsertLatest(anonymousId, { review, genCount, generatedAt }) {
+    db.prepare(
+      `INSERT INTO today_reviews (anonymousId, reviewDate, review, genCount, generatedAt)
+       VALUES (?, '2026-12-01', ?, ?, ?)
+       ON CONFLICT(anonymousId, reviewDate) DO UPDATE SET
+         review = excluded.review, genCount = excluded.genCount, generatedAt = excluded.generatedAt`,
+    ).run(anonymousId, review, genCount, generatedAt);
+  }
+
+  function versions(anonymousId) {
+    return db
+      .prepare(
+        "SELECT reviewDate, sessionId, review, genCount, generatedAt FROM today_review_versions WHERE anonymousId = ? ORDER BY generatedAt",
+      )
+      .all(anonymousId);
+  }
+
+  it("이력 테이블이 없던 기존 DB에 테이블을 붙이고, 최신본은 지우지 않은 채 sessionId 없이 이력으로 옮긴다", () => {
+    db.exec("DROP TABLE IF EXISTS today_review_versions");
+    upsertLatest("backfill-today", {
+      review: "기존 리뷰",
+      genCount: 3,
+      generatedAt: "2026-12-01T12:00:00.000Z",
+    });
+
+    initializeDB();
+
+    expect(
+      db
+        .prepare(
+          "SELECT review, genCount FROM today_reviews WHERE anonymousId = ?",
+        )
+        .get("backfill-today"),
+    ).toEqual({ review: "기존 리뷰", genCount: 3 });
+    expect(versions("backfill-today")).toEqual([
+      {
+        reviewDate: "2026-12-01",
+        sessionId: null,
+        review: "기존 리뷰",
+        genCount: 3,
+        generatedAt: "2026-12-01T12:00:00.000Z",
+      },
+    ]);
+  });
+
+  it("여러 번 기동해도 같은 최신본을 두 번 넣지 않고, 덮어쓴 최신본의 이전 버전은 이력에 남는다", () => {
+    upsertLatest("replaced-today", {
+      review: "첫 리뷰",
+      genCount: 1,
+      generatedAt: "2026-12-01T03:00:00.000Z",
+    });
+    initializeDB();
+    initializeDB();
+    upsertLatest("replaced-today", {
+      review: "두 번째 리뷰",
+      genCount: 2,
+      generatedAt: "2026-12-01T05:00:00.000Z",
+    });
+    initializeDB();
+
+    expect(versions("replaced-today").map((v) => v.review)).toEqual([
+      "첫 리뷰",
+      "두 번째 리뷰",
+    ]);
+  });
+});
+
 describe("video_events 인덱스", () => {
   it("참여자별 영상 기록 조회가 (anonymousId, watchedAt) 인덱스를 쓴다", () => {
     initializeDB();
@@ -155,15 +223,18 @@ describe("video_events 인덱스", () => {
 // 2차 테스트·본 연구 중에는 DB를 다시 만들 수 없어, 새 열은 기존 행을 지킨 채 추가돼야 한다
 describe("initializeDB — today_reviews.timeSharePercents 소급 추가", () => {
   it("열이 없는 기존 today_reviews에 열을 추가하고, 기존 행은 값 없이 그대로 남긴다", () => {
+    // 지금 스키마에서 이 열만 뺀 표(실제 옛 DB와 같은 모양)
+    const keep = db
+      .prepare("PRAGMA table_info(today_reviews)")
+      .all()
+      .map((c) => c.name)
+      .filter((name) => name !== "timeSharePercents")
+      .join(", ");
+    db.exec(
+      `CREATE TABLE old_today_reviews AS SELECT ${keep} FROM today_reviews WHERE 0`,
+    );
     db.exec("DROP TABLE today_reviews");
-    db.exec(`CREATE TABLE today_reviews (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      anonymousId TEXT NOT NULL,
-      reviewDate TEXT NOT NULL,
-      validVideoCount INTEGER,
-      review TEXT,
-      generatedAt TEXT NOT NULL
-    )`);
+    db.exec("ALTER TABLE old_today_reviews RENAME TO today_reviews");
     db.prepare(
       `INSERT INTO today_reviews (anonymousId, reviewDate, validVideoCount, review, generatedAt)
        VALUES ('a1', '2026-10-25', 1, '기존 리뷰', '2026-10-25T21:07:00Z')`,
