@@ -44,6 +44,7 @@ function initializeDB() {
     addColumn("video_events", "watchStatsReceivedAt", "TEXT");
     assertLatestColumns();
     backfillPeriodReviewVersions();
+    backfillTodayReviewVersions();
   } catch (err) {
     // 데이터 수집 전에는 addColumn()으로 기존 DB를 소급 마이그레이션하는 대신, 스키마 변경마다
     // DB 파일을 백업 후 삭제하고 재기동해 새로 만드는 것을 전제로 했다. 그 사전 절차를 잊고 예전
@@ -341,6 +342,35 @@ function execSchema() {
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_today_reviews_participant_date
       ON today_reviews(anonymousId, reviewDate);
+
+    -- 오늘 리뷰 생성 이력 (append-only — UPDATE·DELETE 금지)
+    -- today_reviews는 같은 날 다시 만들 때 덮어써 참여자가 이미 본 문장이 사라진다. 생성할 때마다 한 행씩 쌓는다.
+    -- 시각 t에 보이던 그 날짜 버전 = generatedAt <= t 인 가장 최근 행. 자격과 무관하게 남으므로 실제 노출은 집단·기간으로 판정한다.
+    CREATE TABLE IF NOT EXISTS today_review_versions (
+      id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+      anonymousId          TEXT    NOT NULL,
+      reviewDate           TEXT    NOT NULL,
+      sessionId            TEXT,              -- 이 생성을 일으킨 세션(세션 저장 때). 자정 배치·이관한 행은 NULL
+      sessionCount         INTEGER,
+      videoCount           INTEGER,
+      validVideoCount      INTEGER,
+      timeSharePercents    TEXT,
+      categoryDistribution TEXT,
+      entropy              REAL,
+      review               TEXT,
+      reviewTopic          TEXT,
+      source               TEXT,
+      promptVersion        TEXT,
+      llmStatus            TEXT,
+      failureReason        TEXT,
+      geminiMs             INTEGER,
+      genCount             INTEGER,
+      generatedAt          TEXT    NOT NULL,
+      createdAt            TEXT    DEFAULT (datetime('now'))  -- 이관된 행은 이관 시각이라 generatedAt보다 늦다
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_today_review_versions_participant_date
+      ON today_review_versions(anonymousId, reviewDate, generatedAt);
   `);
 }
 
@@ -363,6 +393,24 @@ function backfillPeriodReviewVersions() {
         WHERE v.anonymousId = p.anonymousId
           AND v.periodIndex = p.periodIndex
           AND v.generatedAt = p.generatedAt
+     )
+  `);
+}
+
+const TODAY_REVIEW_VERSION_COLUMNS = `anonymousId, reviewDate, sessionCount, videoCount,
+  validVideoCount, timeSharePercents, categoryDistribution, entropy, review, reviewTopic,
+  source, promptVersion, llmStatus, failureReason, geminiMs, genCount, generatedAt`;
+
+/** 이력에 없는 today_reviews 최신본을 복사한다(backfillPeriodReviewVersions와 같은 규칙). 어느 세션이 만들었는지는 모른다. */
+function backfillTodayReviewVersions() {
+  db.exec(`
+    INSERT INTO today_review_versions (${TODAY_REVIEW_VERSION_COLUMNS})
+    SELECT ${TODAY_REVIEW_VERSION_COLUMNS} FROM today_reviews t
+     WHERE NOT EXISTS (
+       SELECT 1 FROM today_review_versions v
+        WHERE v.anonymousId = t.anonymousId
+          AND v.reviewDate = t.reviewDate
+          AND v.generatedAt = t.generatedAt
      )
   `);
 }

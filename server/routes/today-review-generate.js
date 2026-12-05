@@ -5,7 +5,10 @@ const {
   generateTodayReview,
   generateTodayFallbackReview,
 } = require("../pipeline/today-review-llm");
-const { upsertTodayReview } = require("./today-reviews-upsert");
+const {
+  upsertTodayReview,
+  insertTodayReviewVersion,
+} = require("./today-reviews-upsert");
 const { recordLlmCall } = require("../monitoring/llm-metrics");
 const { PREFERRED_TITLE_SQL } = require("./video-metadata-store");
 const { sharePercents } = require("../pipeline/review-prompt-format");
@@ -62,6 +65,7 @@ const queues = new Map();
 
 /**
  * anonymousId의 "오늘" 누적 리뷰를 다시 계산해 today_reviews에 저장하고 그 결과를 반환한다.
+ * 만들 때마다 today_review_versions에도 한 행 남기고, sessionId(세션 저장 때만 줌)를 함께 적는다.
  * 오늘 유효 시청 영상이 하나도 없거나, 다시 만들 필요가 없으면(needsRegeneration) 아무것도
  * 저장하지 않고 null을 반환한다. apiKey가 없으면(.env 미설정) Gemini 호출 없이
  * 결정론적 폴백 문구만 사용한다. 같은 참여자의 호출은 순서대로 실행된다.
@@ -82,7 +86,13 @@ async function generateAndStoreTodayReview(db, options) {
 
 async function generateOnce(
   db,
-  { anonymousId, apiKey, now = new Date(), recordMetric = recordLlmCall },
+  {
+    anonymousId,
+    sessionId = null,
+    apiKey,
+    now = new Date(),
+    recordMetric = recordLlmCall,
+  },
 ) {
   // 세션이 아니라 영상 기록에서 직접 집계한다. 카테고리를 아직 못
   // 가져온 영상도 포함해 넘긴다. 분포에서만 빠지고 영상 수·제목에는 들어간다.
@@ -149,9 +159,10 @@ async function generateOnce(
   const genCount = nextGenCount(db, anonymousId, aggregate.reviewDate);
   const generatedAt = new Date().toISOString();
 
-  upsertTodayReview(db, {
+  const saved = {
     anonymousId,
     reviewDate: aggregate.reviewDate,
+    sessionId,
     sessionCount: aggregate.sessionCount,
     videoCount: aggregate.videoCount,
     validVideoCount: aggregate.validVideoCount,
@@ -167,7 +178,12 @@ async function generateOnce(
     geminiMs,
     genCount,
     generatedAt,
-  });
+  };
+  // 이력을 못 남기면 최신본도 바꾸지 않는다. 최신본 upsert가 genCount로 건너뛰어도 응답으로는 나가므로 이력은 남긴다
+  db.transaction(() => {
+    upsertTodayReview(db, saved);
+    insertTodayReviewVersion(db, saved);
+  })();
 
   return {
     reviewDate: aggregate.reviewDate,
