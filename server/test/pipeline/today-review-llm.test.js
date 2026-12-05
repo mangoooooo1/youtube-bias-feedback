@@ -11,6 +11,8 @@ const FULL_SHARE_PRINCIPLE =
   '- 한 분야가 시청 시간의 100%이면 퍼센트 대신 "전부"로 말하세요(예: "시청 시간 전부가 음악이었어요").';
 const POLITICAL_TOPIC_PRINCIPLE =
   "- 제목에 나온 인물·사건 이름은 사실대로 말해도 됩니다. 단, 제목의 주장은 사실로 단정하지 말고 무엇에 관한 영상인지만 말하며, 제목의 평가·조롱 표현은 옮기지 마세요. 시청자가 어떤 인물·정당·진영을 지지하거나 반대하는지, 호감이나 반감을 가졌는지 추론하지 말고, 영상이나 채널을 보수·진보로 분류하지 마세요.";
+const PERSON_LABEL_PRINCIPLE =
+  "- 인물은 제목에 쓰인 이름 그대로만 부르고, 제목에 없는 직업·소속 같은 설명은 덧붙이지 마세요(같은 이름의 다른 사람일 수 있습니다).";
 const JUDGMENT_PRINCIPLE =
   '"다양하다/다양하지 못하다/편중됐다/쏠렸다/균형 잡혔다"처럼 시청을 좋거나 나쁘게 판정하는 말';
 const SENSITIVE_TRAIT_PRINCIPLE =
@@ -132,6 +134,11 @@ describe("buildTodayCumulativePrompt — 지침", () => {
     expect(prompt).toContain("어떤 소재를 주로 봤는지 제목을 근거로 짚어");
     expect(prompt).toContain(POLITICAL_TOPIC_PRINCIPLE);
     expect(prompt).not.toContain("주장이나 논조는 절대 요약·평가하지 마세요");
+  });
+
+  it("인물은 제목의 이름만 쓰고 제목에 없는 직업·소속 설명은 붙이지 않게 한다", () => {
+    const prompt = buildTodayCumulativePrompt(baseArgs());
+    expect(prompt).toContain(PERSON_LABEL_PRINCIPLE);
   });
 
   it("성적 지향·종교·건강·감정 상태 같은 개인적 특성은 추론하지 않고 무엇에 관한 영상인지만 말하게 한다", () => {
