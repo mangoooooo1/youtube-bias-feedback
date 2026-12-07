@@ -181,6 +181,43 @@ describe("run", () => {
     expect(summary.after).toEqual({ missingRow: 0, nullDuration: 0 });
   });
 
+  it("채널 조회가 실패해도 빈 채널 행을 두고 분야·길이를 저장해, 남은 수에 세지 않는다", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    addEvent(db, "v-newchannel");
+    global.fetch = vi.fn((url) => {
+      if (new URL(url).pathname.endsWith("/channels")) {
+        return Promise.resolve({ ok: false, status: 500 });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          items: [
+            {
+              id: "v-newchannel",
+              snippet: { categoryId: "10", channelId: "ch-new" },
+              contentDetails: { duration: "PT5M" },
+            },
+          ],
+        }),
+      });
+    });
+
+    const summary = await run(db, "test-key");
+
+    expect(metadataRow(db, "v-newchannel")).toEqual({
+      categoryId: "10",
+      durationSeconds: 300,
+    });
+    expect(
+      db
+        .prepare(
+          "SELECT channelTitle FROM channel_metadata WHERE channelId = ?",
+        )
+        .get("ch-new"),
+    ).toEqual({ channelTitle: null });
+    expect(summary.after).toEqual({ missingRow: 0, nullDuration: 0 });
+  });
+
   it("대상이 없으면 YouTube를 부르지 않는다", async () => {
     addEvent(db, "v-complete");
     addMetadata(db, "v-complete", { categoryId: "10", durationSeconds: 300 });

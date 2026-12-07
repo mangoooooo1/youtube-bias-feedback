@@ -587,6 +587,19 @@ describe("채널 조회가 계속 실패할 때", () => {
     expect(channelRow("ch1")).toEqual({ channelTitle: null });
   });
 
+  it("유예를 0으로 넘기면 채널 조회가 처음 실패해도 바로 빈 채널 행을 두고 영상을 저장한다", async () => {
+    const result = await store.fetchAndStoreVideoMetadata(
+      db,
+      ["v1"],
+      "test-key",
+      { channelGiveUpMs: 0 },
+    );
+
+    expect(result).toEqual({ fetched: 1 });
+    expect(videoRow("v1")).toEqual({ categoryId: "10", channelId: "ch1" });
+    expect(channelRow("ch1")).toEqual({ channelTitle: null });
+  });
+
   it("3분 안에 채널 조회가 성공하면 평소처럼 채널 값과 함께 저장한다", async () => {
     await ensure(["v1"]);
 
