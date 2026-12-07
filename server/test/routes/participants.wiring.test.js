@@ -566,6 +566,27 @@ describe("실제 server/routes/participants.js — 참여 코드 확인 횟수 �
     for (let i = 0; i < 6; i++) await validate("10.1.0.5", `MISS-${i}`);
     expect((await validate("10.1.0.6", "MISS-0")).status).toBe(200);
   });
+
+  // 등록된 ID와 다른 코드도 틀린 코드라, 돌려주면 그 ID로 코드를 한도 없이 대 볼 수 있다
+  it("등록된 ID에 명단의 다른 코드로 다시 등록해도 횟수에 든다", async () => {
+    const insertCode = db.prepare(
+      "INSERT INTO issued_codes (code, group_code) VALUES (?, ?)",
+    );
+    insertCode.run("RESYNC-A", "EXP");
+    insertCode.run("RESYNC-B", "EXP");
+    expect((await register("10.1.0.7", "resync-user", "RESYNC-A")).status).toBe(
+      200,
+    );
+    for (let i = 0; i < 5; i++) {
+      const res = await register("10.1.0.7", "resync-user", "RESYNC-B");
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("INVALID_FIELD_VALUE");
+    }
+    expect((await register("10.1.0.7", "resync-user", "RESYNC-A")).status).toBe(
+      429,
+    );
+    expect((await validate("10.1.0.7", "RESYNC-A")).status).toBe(429);
+  });
 });
 
 // 연구 종료 리뷰 이벤트의 결과별 경로. 핸들러의 not_found 분기와 catch는 requireParticipant가
