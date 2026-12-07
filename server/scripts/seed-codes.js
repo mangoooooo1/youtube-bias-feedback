@@ -7,6 +7,7 @@
 //   code,group
 //   VL-K7M2,EXP
 //   VL-3F9Q,CON
+//   VL-8WRT,TEST-EXP   (연구자 확인용, 분석·감시에서 빠진다)
 //
 // - INSERT OR IGNORE 이므로 이미 있는 code는 무시된다(재실행 안전).
 // - 코드를 추가 발급하면 CSV에 덧붙여 다시 실행하면 된다.

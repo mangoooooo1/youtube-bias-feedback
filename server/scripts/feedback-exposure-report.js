@@ -36,7 +36,7 @@ const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const { fingerprint } = require("./fingerprint");
-const { TEST_CODES } = require("../routes/participant-recovery");
+const { TEST_GROUPS } = require("../routes/participant-recovery");
 const {
   isTodayReviewEligible,
   FEEDBACK_GROUPS,
@@ -86,7 +86,7 @@ const flagsOf = (flags, popup) =>
  * @returns {{participants: Map<string, object>, sessions: object[], popups: object[]}}
  */
 function collectRecords(db) {
-  const placeholders = [...TEST_CODES].map(() => "?").join(",");
+  const placeholders = [...TEST_GROUPS].map(() => "?").join(",");
   const participants = new Map(
     db
       .prepare(
@@ -94,7 +94,7 @@ function collectRecords(db) {
                 ${toMs("studyEndCodeVerifiedAt")} AS verifiedMs
            FROM participants WHERE group_code NOT IN (${placeholders})`,
       )
-      .all(...TEST_CODES)
+      .all(...TEST_GROUPS)
       .map((p) => [p.anonymousId, p]),
   );
   const sessions = db

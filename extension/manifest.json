@@ -25,7 +25,7 @@
       "128": "assets/icons/icon128.png"
     }
   },
-  "host_permissions": ["*://*.youtube.com/*", "https://viewlens.site/*"],
+  "host_permissions": ["*://*.youtube.com/*"],
   "background": {
     "service_worker": "background.js",
     "type": "module"

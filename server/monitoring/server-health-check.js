@@ -8,7 +8,7 @@
  * 상황까지는 PM2만으로 알 수 없으므로 외부에서 주기적으로 찔러보는 이 확인이 필요하다.
  *
  * 사용:
- *   HEALTH_URL=https://viewlens.site/health node server/monitoring/server-health-check.js
+ *   HEALTH_URL=https://<서버 주소>/health node server/monitoring/server-health-check.js
  */
 const path = require("path");
 

@@ -1,7 +1,7 @@
 // participants 등록/온보딩 코드 검증 로직
 
 const {
-  TEST_CODES,
+  issuedGroupOf,
   isPreviouslyRegistered,
 } = require("./participant-recovery");
 const { normalizeAnonymousId } = require("./anonymous-id");
@@ -27,7 +27,6 @@ function isInstallDateInRange(installDate, nowMs = Date.now()) {
  *         | {status: "invalid_install_date"}
  *         | {status: "missing_participant_code"}
  *         | {status: "invalid_participant_code"}
- *         | {status: "invalid_group_code"}
  *         | {status: "registered", anonymousId: string}}
  *   "registered"는 신규 등록·이미 등록된 참여자(멱등 재동기화)·INSERT 시점 경쟁 조건(UNIQUE
  *   충돌) 세 경우 모두를 포함한다. 뒤의 두 경우는 등록 때와 같은 참여 코드여야 한다.
@@ -35,7 +34,6 @@ function isInstallDateInRange(installDate, nowMs = Date.now()) {
  *   발급할 때 이 값을 그대로 써야 DB에 저장된 값과 어긋나지 않는다.
  */
 function registerParticipant(db, body) {
-  let { group_code } = body;
   // GET /validate·POST /recover와 동일하게 정규화
   const participantCode =
     normalizeParticipantCode(body.participantCode) || undefined;
@@ -66,23 +64,13 @@ function registerParticipant(db, body) {
   }
 
   // 발급 코드 검증: 신규 등록은 참여 코드가 필수이며, 명단(issued_codes)에 있는 코드만 허용하고
-  // 그룹은 명단을 권위로 사용한다. TEST 코드는 명단에 없어 코드 자체가 그룹이다.
+  // 그룹은 명단을 권위로 사용한다. 연구자 확인용 코드도 명단에 TEST 그룹으로 넣는다
   if (!participantCode) {
     return { status: "missing_participant_code" };
   }
-  if (TEST_CODES.has(participantCode)) {
-    // 서버와 확장이 다른 집단으로 동작하지 않게 코드와 다른 그룹은 받지 않는다
-    if (group_code !== participantCode) {
-      return { status: "invalid_group_code" };
-    }
-  } else {
-    const issued = db
-      .prepare("SELECT group_code FROM issued_codes WHERE code = ?")
-      .get(participantCode);
-    if (!issued) {
-      return { status: "invalid_participant_code" };
-    }
-    group_code = issued.group_code;
+  const group_code = issuedGroupOf(db, participantCode);
+  if (!group_code) {
+    return { status: "invalid_participant_code" };
   }
 
   // 확장을 고쳐 설치일을 옮겨 베이스라인을 건너뛰거나 종료를 앞당기지 못하게 한다.
@@ -132,22 +120,17 @@ function resyncParticipant(db, anonymousId, participantCode) {
 /**
  * 온보딩 코드 검증 — 발급 명단(issued_codes)과 대조(등록 없이 확인만).
  *
- * @returns {{valid: true, group_code: string|null, previouslyRegistered: boolean}
+ * @returns {{valid: true, group_code: string, previouslyRegistered: boolean}
  *         | {valid: false}}
  */
 function validateParticipantCode(db, code) {
-  const previouslyRegistered = isPreviouslyRegistered(db, code);
-
-  if (TEST_CODES.has(code)) {
-    return { valid: true, group_code: code, previouslyRegistered };
-  }
-
-  const issued = db
-    .prepare("SELECT group_code FROM issued_codes WHERE code = ?")
-    .get(code);
-  return issued
-    ? { valid: true, group_code: issued.group_code, previouslyRegistered }
-    : { valid: false };
+  const group_code = issuedGroupOf(db, code);
+  if (!group_code) return { valid: false };
+  return {
+    valid: true,
+    group_code,
+    previouslyRegistered: isPreviouslyRegistered(db, code),
+  };
 }
 
 module.exports = { registerParticipant, validateParticipantCode };

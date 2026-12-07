@@ -1,18 +1,29 @@
 // 참여코드 기반 재설치 복구 조회 로직
 
-const TEST_CODES = new Set(["TEST-EXP", "TEST-CON"]);
+// 연구자 확인용 그룹. 코드는 발급 명단에 이 그룹으로 넣는다
+const TEST_GROUPS = new Set(["TEST-EXP", "TEST-CON"]);
 
-/** code로 이미 등록된 참여자가 있는지. TEST 코드는 항상 false */
+/** 발급 명단(issued_codes)에서 코드의 그룹. 없으면 null */
+function issuedGroupOf(db, code) {
+  return (
+    db.prepare("SELECT group_code FROM issued_codes WHERE code = ?").get(code)
+      ?.group_code ?? null
+  );
+}
+
+/** code로 이미 등록된 참여자가 있는지. TEST 그룹 코드는 여러 번 새로 설치하므로 항상 false */
 function isPreviouslyRegistered(db, code) {
-  if (TEST_CODES.has(code)) return false;
+  if (TEST_GROUPS.has(issuedGroupOf(db, code))) return false;
   return !!db
     .prepare("SELECT 1 FROM participants WHERE participantCode = ?")
     .get(code);
 }
 
-/** participantCode로 가장 먼저 등록된 참여자 행을 반환한다. */
+/** 발급 명단의 참여자 코드로 가장 먼저 등록된 행. 명단에 없거나 TEST 그룹 코드면 null */
 function findEarliestParticipant(db, participantCode) {
-  if (!participantCode || TEST_CODES.has(participantCode)) return null;
+  if (!participantCode) return null;
+  const group = issuedGroupOf(db, participantCode);
+  if (!group || TEST_GROUPS.has(group)) return null;
   return (
     db
       .prepare(
@@ -24,7 +35,8 @@ function findEarliestParticipant(db, participantCode) {
 }
 
 module.exports = {
-  TEST_CODES,
+  TEST_GROUPS,
+  issuedGroupOf,
   isPreviouslyRegistered,
   findEarliestParticipant,
 };

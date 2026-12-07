@@ -22,7 +22,7 @@ const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const { fingerprint } = require("./fingerprint");
-const { TEST_CODES } = require("../routes/participant-recovery");
+const { TEST_GROUPS } = require("../routes/participant-recovery");
 const { TOTAL_DAYS } = require("../pipeline/study-constants");
 const { dayFromInstall } = require("../pipeline/period-boundaries");
 const { pingSuccess, pingFail } = require("../monitoring/healthchecks-ping");
@@ -82,7 +82,7 @@ function evaluateParticipantSilence({
  * 단순 문자열 비교·최댓값은 형식이 섞이면 순서를 잘못 판단할 수 있다(bug-30/31).
  */
 function collectParticipantActivity(db) {
-  const placeholders = [...TEST_CODES].map(() => "?").join(",");
+  const placeholders = [...TEST_GROUPS].map(() => "?").join(",");
   return db
     .prepare(
       `
@@ -99,7 +99,7 @@ function collectParticipantActivity(db) {
       WHERE p.group_code NOT IN (${placeholders})
     `,
     )
-    .all(...TEST_CODES);
+    .all(...TEST_GROUPS);
 }
 
 /**
@@ -129,10 +129,10 @@ function collectUnregisteredCodes(db) {
  * @param {string} alias - issued_codes 테이블 별칭
  */
 function excludeTestCodes(alias) {
-  const placeholders = [...TEST_CODES].map(() => "?").join(",");
+  const placeholders = [...TEST_GROUPS].map(() => "?").join(",");
   return {
     sql: `${alias}.code NOT IN (${placeholders}) AND ${alias}.group_code NOT IN (${placeholders})`,
-    params: [...TEST_CODES, ...TEST_CODES],
+    params: [...TEST_GROUPS, ...TEST_GROUPS],
   };
 }
 

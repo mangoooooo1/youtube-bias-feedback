@@ -20,7 +20,7 @@ const Database = require("better-sqlite3-multiple-ciphers");
 
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
-const { TEST_CODES } = require("../routes/participant-recovery");
+const { TEST_GROUPS } = require("../routes/participant-recovery");
 const { TOTAL_DAYS } = require("../pipeline/study-constants");
 const { dayFromInstall } = require("../pipeline/period-boundaries");
 
@@ -99,13 +99,13 @@ function summarizeGaps(gapsPerParticipant, thresholds = THRESHOLD_CANDIDATES) {
  * (participant-silence-report.js와 같은 이유).
  */
 function collectActivity(db) {
-  const placeholders = [...TEST_CODES].map(() => "?").join(",");
+  const placeholders = [...TEST_GROUPS].map(() => "?").join(",");
   const participants = db
     .prepare(
       `SELECT anonymousId, installDate FROM participants
         WHERE group_code NOT IN (${placeholders})`,
     )
-    .all(...TEST_CODES);
+    .all(...TEST_GROUPS);
   const selectTimes = db.prepare(`
     SELECT strftime('%s', watchedAt) AS ts FROM video_events WHERE anonymousId = ?
     UNION ALL

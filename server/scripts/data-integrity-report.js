@@ -30,7 +30,7 @@ const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const { fingerprint } = require("./fingerprint");
-const { TEST_CODES } = require("../routes/participant-recovery");
+const { TEST_GROUPS } = require("../routes/participant-recovery");
 const { pingSuccess, pingFail } = require("../monitoring/healthchecks-ping");
 const { createDogStatsd } = require("../monitoring/dogstatsd");
 
@@ -56,7 +56,7 @@ const sessionKey = (anonymousId, sessionId) => `${anonymousId}\n${sessionId}`;
  * @returns {{events: object[], sessions: object[]}}
  */
 function collectRecords(db) {
-  const placeholders = [...TEST_CODES].map(() => "?").join(",");
+  const placeholders = [...TEST_GROUPS].map(() => "?").join(",");
   const events = db
     .prepare(
       `SELECT e.anonymousId, e.eventId, e.sessionId, e.videoId, e.resumedFromEventId,
@@ -65,7 +65,7 @@ function collectRecords(db) {
          JOIN participants p ON p.anonymousId = e.anonymousId
         WHERE p.group_code NOT IN (${placeholders})`,
     )
-    .all(...TEST_CODES)
+    .all(...TEST_GROUPS)
     .filter((e) => Number.isFinite(e.watchedMs));
   const sessions = db
     .prepare(
@@ -76,7 +76,7 @@ function collectRecords(db) {
          JOIN participants p ON p.anonymousId = s.anonymousId
         WHERE p.group_code NOT IN (${placeholders})`,
     )
-    .all(...TEST_CODES);
+    .all(...TEST_GROUPS);
   return { events, sessions };
 }
 
