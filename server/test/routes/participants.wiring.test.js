@@ -113,22 +113,22 @@ describe("실제 server/routes/participants.js 라우터 배선", () => {
     expect(registerRes.status).toBe(200);
   });
 
-  it("TEST 코드에 코드와 다른 집단을 보내면 400이고 등록되지 않는다", async () => {
+  it("글자 그대로의 TEST 코드는 명단에 없어 400이고 등록되지 않는다", async () => {
     const res = await request(app).post("/api/participants").send({
-      anonymousId: "wrong-group-user",
-      group_code: "EXP",
+      anonymousId: "literal-test-user",
+      group_code: "TEST-EXP",
       installDate: "2026-08-13T00:00:00Z",
       participantCode: "TEST-EXP",
     });
     expect(res.status).toBe(400);
     expect(res.body).toMatchObject({
       code: "INVALID_FIELD_VALUE",
-      detail: "group_code",
+      detail: "participantCode",
     });
     expect(
       db
         .prepare("SELECT 1 FROM participants WHERE anonymousId = ?")
-        .get("wrong-group-user"),
+        .get("literal-test-user"),
     ).toBeUndefined();
   });
 
@@ -154,12 +154,21 @@ describe("실제 server/routes/participants.js 라우터 배선", () => {
     expect(res.body.code).toBe("NOT_FOUND");
   });
 
-  it("POST /api/participants/recover — TEST 코드는 복구 불가(400)", async () => {
+  it("POST /api/participants/recover — 연구자 확인용 코드는 등록 이력이 있어도 복구되지 않는다(404)", async () => {
+    db.prepare("INSERT INTO issued_codes (code, group_code) VALUES (?, ?)").run(
+      "VL-TEX2",
+      "TEST-EXP",
+    );
+    db.prepare(
+      "INSERT INTO participants (anonymousId, participantCode, group_code, installDate) VALUES (?, ?, ?, ?)",
+    ).run("researcher-user", "VL-TEX2", "TEST-EXP", "2026-08-13T00:00:00Z");
+
     const res = await request(app)
       .post("/api/participants/recover")
-      .send({ participantCode: "TEST-EXP" });
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe("INVALID_FIELD_VALUE");
+      .send({ participantCode: "VL-TEX2" });
+    expect(res.status).toBe(404);
+    expect(res.body.code).toBe("NOT_FOUND");
+    expect(JSON.stringify(res.body)).not.toContain("researcher-user");
   });
 
   it("POST /api/participants/study-end-review-event — 옛 duplicate 라우터엔 아예 없던 라우트, 실제 파일엔 등록돼 있다", async () => {
@@ -282,6 +291,14 @@ describe("실제 server/routes/participants.js — participantToken 발급", () 
   const originalSecret = process.env.PARTICIPANT_TOKEN_SECRET;
   useServerTimeAfterFixedInstallDate();
 
+  // 아래 등록 테스트가 쓰는 연구자 확인용 코드
+  beforeEach(() => {
+    db.prepare("INSERT INTO issued_codes (code, group_code) VALUES (?, ?)").run(
+      "VL-TEX2",
+      "TEST-EXP",
+    );
+  });
+
   afterEach(() => {
     if (originalSecret === undefined) {
       delete process.env.PARTICIPANT_TOKEN_SECRET;
@@ -296,7 +313,7 @@ describe("실제 server/routes/participants.js — participantToken 발급", () 
       anonymousId: "no-token-user",
       group_code: "TEST-EXP",
       installDate: "2026-08-13T00:00:00Z",
-      participantCode: "TEST-EXP",
+      participantCode: "VL-TEX2",
     });
     expect(res.status).toBe(200);
     expect(res.body.data.participantToken).toBeNull();
@@ -308,7 +325,7 @@ describe("실제 server/routes/participants.js — participantToken 발급", () 
       anonymousId: "token-user",
       group_code: "TEST-EXP",
       installDate: "2026-08-13T00:00:00Z",
-      participantCode: "TEST-EXP",
+      participantCode: "VL-TEX2",
     });
     expect(res.status).toBe(200);
 
@@ -328,7 +345,7 @@ describe("실제 server/routes/participants.js — participantToken 발급", () 
       anonymousId: "  user-1  ",
       group_code: "TEST-EXP",
       installDate: "2026-08-13T00:00:00Z",
-      participantCode: "TEST-EXP",
+      participantCode: "VL-TEX2",
     });
     expect(res.status).toBe(200);
 
@@ -365,7 +382,7 @@ describe("실제 server/routes/participants.js — participantToken 발급", () 
       anonymousId: "resync-user",
       group_code: "TEST-EXP",
       installDate: "2026-08-13T00:00:00Z",
-      participantCode: "TEST-EXP",
+      participantCode: "VL-TEX2",
     };
     const first = await request(app).post("/api/participants").send(payload);
     const second = await request(app).post("/api/participants").send(payload);
@@ -435,6 +452,10 @@ describe("실제 server/routes/participants.js — participantToken 발급", () 
 
   it("재설치 복구(POST /recover) 응답에도 그 anonymousId로 검증 가능한 토큰이 실린다", async () => {
     process.env.PARTICIPANT_TOKEN_SECRET = "recover-test-secret";
+    db.prepare("INSERT INTO issued_codes (code, group_code) VALUES (?, ?)").run(
+      "RECOVER-CODE",
+      "EXP",
+    );
     db.prepare(
       "INSERT INTO participants (anonymousId, participantCode, group_code, installDate) VALUES (?, ?, ?, ?)",
     ).run("recovered-user", "RECOVER-CODE", "EXP", "2026-08-13T00:00:00Z");
@@ -465,6 +486,106 @@ describe("실제 server/routes/participants.js — participantToken 발급", () 
       });
     expect(res.status).toBe(403);
     expect(res.body.code).toBe("INVALID_PARTICIPANT_TOKEN");
+  });
+});
+
+// 확인(GET /validate)과 등록(POST /)이 한도를 함께 쓴다. 다른 테스트와 한도를 나누지 않게 테스트마다 X-Real-IP를 다르게 준다
+describe("실제 server/routes/participants.js — 참여 코드 확인 횟수 제한", () => {
+  useServerTimeAfterFixedInstallDate();
+
+  const validate = (ip, code) =>
+    request(app)
+      .get("/api/participants/validate")
+      .set("X-Real-IP", ip)
+      .query({ code });
+
+  const register = (ip, anonymousId, participantCode) =>
+    request(app).post("/api/participants").set("X-Real-IP", ip).send({
+      anonymousId,
+      group_code: "EXP",
+      installDate: "2026-08-13T00:00:00Z",
+      participantCode,
+    });
+
+  it("명단에 없는 코드를 15분 안에 5번 확인하면 그다음은 429다", async () => {
+    for (let i = 0; i < 5; i++) {
+      expect((await validate("10.1.0.1", `MISS-${i}`)).status).toBe(200);
+    }
+    const res = await validate("10.1.0.1", "MISS-5");
+    expect(res.status).toBe(429);
+    expect(res.body.code).toBe("TOO_MANY_REQUESTS");
+  });
+
+  it("명단에 있는 코드의 확인·등록은 횟수에 들지 않는다", async () => {
+    db.prepare("INSERT INTO issued_codes (code, group_code) VALUES (?, ?)").run(
+      "RATE-CODE",
+      "EXP",
+    );
+    for (let i = 0; i < 6; i++) {
+      const res = await validate("10.1.0.2", "RATE-CODE");
+      expect(res.body.data.valid).toBe(true);
+    }
+    for (let i = 0; i < 6; i++) {
+      const res = await register("10.1.0.2", `rate-user-${i}`, "RATE-CODE");
+      expect(res.status).toBe(200);
+    }
+    expect((await validate("10.1.0.2", "MISS-0")).status).toBe(200);
+  });
+
+  it("코드가 빠진 요청은 횟수에 들지 않는다", async () => {
+    for (let i = 0; i < 6; i++) {
+      expect(
+        (
+          await request(app)
+            .get("/api/participants/validate")
+            .set("X-Real-IP", "10.1.0.3")
+        ).status,
+      ).toBe(400);
+      expect(
+        (await register("10.1.0.3", `no-code-user-${i}`, undefined)).status,
+      ).toBe(400);
+    }
+    expect((await validate("10.1.0.3", "MISS-0")).status).toBe(200);
+  });
+
+  it("확인과 등록이 한도를 함께 써, 합쳐 5번 틀리면 둘 다 429다", async () => {
+    for (let i = 0; i < 3; i++) {
+      expect((await validate("10.1.0.4", `MISS-${i}`)).status).toBe(200);
+    }
+    for (let i = 0; i < 2; i++) {
+      const res = await register("10.1.0.4", `miss-user-${i}`, `MISS-R${i}`);
+      expect(res.status).toBe(400);
+    }
+    expect((await register("10.1.0.4", "miss-user-2", "MISS-R2")).status).toBe(
+      429,
+    );
+    expect((await validate("10.1.0.4", "MISS-9")).status).toBe(429);
+  });
+
+  it("한도는 IP별이라 다른 IP는 막히지 않는다", async () => {
+    for (let i = 0; i < 6; i++) await validate("10.1.0.5", `MISS-${i}`);
+    expect((await validate("10.1.0.6", "MISS-0")).status).toBe(200);
+  });
+
+  // 등록된 ID와 다른 코드도 틀린 코드라, 돌려주면 그 ID로 코드를 한도 없이 대 볼 수 있다
+  it("등록된 ID에 명단의 다른 코드로 다시 등록해도 횟수에 든다", async () => {
+    const insertCode = db.prepare(
+      "INSERT INTO issued_codes (code, group_code) VALUES (?, ?)",
+    );
+    insertCode.run("RESYNC-A", "EXP");
+    insertCode.run("RESYNC-B", "EXP");
+    expect((await register("10.1.0.7", "resync-user", "RESYNC-A")).status).toBe(
+      200,
+    );
+    for (let i = 0; i < 5; i++) {
+      const res = await register("10.1.0.7", "resync-user", "RESYNC-B");
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("INVALID_FIELD_VALUE");
+    }
+    expect((await register("10.1.0.7", "resync-user", "RESYNC-A")).status).toBe(
+      429,
+    );
+    expect((await validate("10.1.0.7", "RESYNC-A")).status).toBe(429);
   });
 });
 

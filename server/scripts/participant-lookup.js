@@ -18,7 +18,7 @@ const Database = require("better-sqlite3-multiple-ciphers");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const { fingerprint } = require("./fingerprint");
-const { TEST_CODES } = require("../routes/participant-recovery");
+const { TEST_GROUPS } = require("../routes/participant-recovery");
 const { isStudyEnded } = require("../routes/period-reviews-query");
 const { kstDateStr, dayFromInstall } = require("../pipeline/period-boundaries");
 const { TOTAL_DAYS } = require("../pipeline/study-constants");
@@ -120,7 +120,7 @@ function collectDetail(db, p, now) {
 
   return {
     ...p,
-    isTest: TEST_CODES.has(p.groupCode),
+    isTest: TEST_GROUPS.has(p.groupCode),
     studyDay,
     totalDays: TOTAL_DAYS,
     studyEnded: isStudyEnded(p.installDate, now),

@@ -25,39 +25,42 @@ function createSpan(tags, { withGetTag = true } = {}) {
 describe("redactHttpUrl", () => {
   it("쿼리스트링의 참여 코드를 지우고 라우트 패턴만 남긴다", () => {
     const span = createSpan({
-      "http.url": "http://viewlens.site/api/participants/validate?code=ABC123",
+      "http.url":
+        "http://api.example.com/api/participants/validate?code=ABC123",
       "http.route": "/api/participants/validate",
     });
 
     redactHttpUrl(span);
 
     expect(span.tags["http.url"]).toBe(
-      "http://viewlens.site/api/participants/validate",
+      "http://api.example.com/api/participants/validate",
     );
   });
 
   it("경로 속 sessionId를 라우트 패턴으로 바꾼다", () => {
     const span = createSpan({
       "http.url":
-        "http://viewlens.site/api/sessions/1759123456789/feedback-viewed",
+        "http://api.example.com/api/sessions/1759123456789/feedback-viewed",
       "http.route": "/api/sessions/:sessionId/feedback-viewed",
     });
 
     redactHttpUrl(span);
 
     expect(span.tags["http.url"]).toBe(
-      "http://viewlens.site/api/sessions/:sessionId/feedback-viewed",
+      "http://api.example.com/api/sessions/:sessionId/feedback-viewed",
     );
   });
 
   it("매칭된 라우트가 없으면 실제 경로를 남기지 않는다", () => {
     const span = createSpan({
-      "http.url": "http://viewlens.site/unknown/abc-123?x=1",
+      "http.url": "http://api.example.com/unknown/abc-123?x=1",
     });
 
     redactHttpUrl(span);
 
-    expect(span.tags["http.url"]).toBe(`http://viewlens.site${UNMATCHED_PATH}`);
+    expect(span.tags["http.url"]).toBe(
+      `http://api.example.com${UNMATCHED_PATH}`,
+    );
   });
 
   it("원본 URL을 파싱할 수 없으면 origin 없이 라우트 패턴만 남긴다", () => {
@@ -70,7 +73,7 @@ describe("redactHttpUrl", () => {
 
   it("span context에서 태그를 읽을 수 없으면 경로 없이 기록한다", () => {
     const span = createSpan(
-      { "http.url": "http://viewlens.site/api/participants/validate?code=X" },
+      { "http.url": "http://api.example.com/api/participants/validate?code=X" },
       { withGetTag: false },
     );
 
@@ -147,7 +150,8 @@ describe("tagUserId", () => {
 describe("onRequestFinish", () => {
   it("usr.id를 붙이면서 http.url의 참여 코드는 계속 지운다", () => {
     const span = createSpan({
-      "http.url": "http://viewlens.site/api/participants/validate?code=VL-K7M2",
+      "http.url":
+        "http://api.example.com/api/participants/validate?code=VL-K7M2",
       "http.route": "/api/participants/validate",
     });
 
@@ -155,7 +159,7 @@ describe("onRequestFinish", () => {
 
     expect(span.tags["usr.id"]).toBe(UUID);
     expect(span.tags["http.url"]).toBe(
-      "http://viewlens.site/api/participants/validate",
+      "http://api.example.com/api/participants/validate",
     );
   });
 });

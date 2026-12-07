@@ -9,8 +9,9 @@
  *
  * 코드 원본은 콘솔에 출력하지 않는다(터미널 기록에 남지 않도록). 이미 있는 파일은 덮어쓰지 않는다 —
  * 참여자에게 나눠준 명단을 실수로 날리지 않기 위함. codes.csv는 .gitignore 대상이다.
+ * 연구자 확인용 코드도 같은 형식으로 만들어 TEST-EXP/TEST-CON 그룹으로 명단에 넣는다.
  *
- *   node server/scripts/generate-codes.js --exp 20 --con 20 [--out server/codes.csv]
+ *   node server/scripts/generate-codes.js --exp 20 --con 20 [--test-exp 1 --test-con 1] [--out server/codes.csv]
  */
 const fs = require("fs");
 const path = require("path");
@@ -21,24 +22,33 @@ const CODE_LENGTH = 4;
 const CODE_SPACE = CODE_CHARS.length ** CODE_LENGTH;
 const PREFIX = "VL";
 const DEFAULT_OUT = path.join(__dirname, "..", "codes.csv");
-// 명단에 쓸 수 있는 그룹. seed-codes.js가 같은 목록으로 명단을 검증한다(TEST 그룹은 명단에 넣지 않음)
-const CODE_GROUPS = ["EXP", "CON"];
+// 명단에 쓸 수 있는 그룹. seed-codes.js가 같은 목록으로 명단을 검증한다
+const CODE_GROUPS = ["EXP", "CON", "TEST-EXP", "TEST-CON"];
 
 /**
- * @param {{exp: number, con: number}} counts
+ * @param {{exp: number, con: number, testExp?: number, testCon?: number}} counts
  * @param {(max: number) => number} [randomInt] - 0 이상 max 미만 정수(테스트 주입용)
  * @returns {{code: string, group: string}[]}
  */
-function generateCodes({ exp, con }, randomInt = crypto.randomInt) {
-  // 두 그룹이 한 접두사를 나눠 쓰므로 합계로 검사한다
-  if (exp + con > CODE_SPACE) {
+function generateCodes(
+  { exp, con, testExp = 0, testCon = 0 },
+  randomInt = crypto.randomInt,
+) {
+  // 모든 그룹이 한 접두사를 나눠 쓰므로 합계로 검사한다
+  const total = exp + con + testExp + testCon;
+  if (total > CODE_SPACE) {
     throw new Error(
-      `코드는 두 그룹 합쳐 최대 ${CODE_SPACE}개까지 만들 수 있습니다(요청: ${exp + con}).`,
+      `코드는 모든 그룹 합쳐 최대 ${CODE_SPACE}개까지 만들 수 있습니다(요청: ${total}).`,
     );
   }
   const seen = new Set();
   const rows = [];
-  const counts = { EXP: exp, CON: con };
+  const counts = {
+    EXP: exp,
+    CON: con,
+    "TEST-EXP": testExp,
+    "TEST-CON": testCon,
+  };
   for (const group of CODE_GROUPS) {
     const count = counts[group];
     let made = 0;
@@ -66,23 +76,30 @@ function writeCodesFile(file, rows) {
   fs.writeFileSync(file, `${toCsv(rows)}\n`, { flag: "wx" });
 }
 
+// 인자 이름 → args 키. --exp·--con은 필수, TEST 그룹은 생략하면 0개
+const COUNT_ARGS = {
+  "--exp": "exp",
+  "--con": "con",
+  "--test-exp": "testExp",
+  "--test-con": "testCon",
+};
+
 function parseArgs(argv) {
-  const args = { exp: NaN, con: NaN, out: DEFAULT_OUT };
+  const args = { exp: NaN, con: NaN, testExp: 0, testCon: 0, out: DEFAULT_OUT };
   for (let i = 0; i < argv.length; i += 2) {
     const [key, value] = [argv[i], argv[i + 1]];
-    if (!["--exp", "--con", "--out"].includes(key)) {
+    if (!(key in COUNT_ARGS) && key !== "--out") {
       throw new Error(`알 수 없는 인자: ${key}`);
     }
     if (value === undefined || value.startsWith("--")) {
       throw new Error(`${key} 뒤에 값이 필요합니다.`);
     }
-    if (key === "--exp") args.exp = Number(value);
-    else if (key === "--con") args.con = Number(value);
-    else args.out = path.resolve(value);
+    if (key === "--out") args.out = path.resolve(value);
+    else args[COUNT_ARGS[key]] = Number(value);
   }
-  for (const key of ["exp", "con"]) {
+  for (const [flag, key] of Object.entries(COUNT_ARGS)) {
     if (!Number.isInteger(args[key]) || args[key] < 0) {
-      throw new Error(`--${key}는 0 이상의 정수여야 합니다.`);
+      throw new Error(`${flag}는 0 이상의 정수여야 합니다.`);
     }
   }
   return args;
@@ -94,7 +111,7 @@ if (require.main === module) {
     const rows = generateCodes(args);
     writeCodesFile(args.out, rows);
     console.log(
-      `생성 완료: EXP ${args.exp}개, CON ${args.con}개 → ${args.out}`,
+      `생성 완료: EXP ${args.exp}개, CON ${args.con}개, TEST-EXP ${args.testExp}개, TEST-CON ${args.testCon}개 → ${args.out}`,
     );
   } catch (err) {
     if (err.code === "EEXIST") {
@@ -104,7 +121,7 @@ if (require.main === module) {
     } else {
       console.error(err.message);
       console.error(
-        "사용법: node server/scripts/generate-codes.js --exp 20 --con 20 [--out server/codes.csv]",
+        "사용법: node server/scripts/generate-codes.js --exp 20 --con 20 [--test-exp 1 --test-con 1] [--out server/codes.csv]",
       );
     }
     process.exitCode = 1;

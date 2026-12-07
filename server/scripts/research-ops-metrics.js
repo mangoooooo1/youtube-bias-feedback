@@ -25,7 +25,7 @@ const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const { fingerprint } = require("./fingerprint");
-const { TEST_CODES } = require("../routes/participant-recovery");
+const { TEST_GROUPS } = require("../routes/participant-recovery");
 const {
   isTodayReviewEligible,
   FEEDBACK_GROUPS,
@@ -50,7 +50,7 @@ function yesterdayWindow(now) {
  * 시각 형식이 섞여 있어 strftime으로 유닉스 초로 맞춘다(participant-silence-report.js와 같은 이유).
  */
 function collectParticipantRows(db, { startMs, endMs }) {
-  const placeholders = [...TEST_CODES].map(() => "?").join(",");
+  const placeholders = [...TEST_GROUPS].map(() => "?").join(",");
   return db
     .prepare(
       `
@@ -69,7 +69,7 @@ function collectParticipantRows(db, { startMs, endMs }) {
       WHERE p.group_code NOT IN (${placeholders})
     `,
     )
-    .all(startMs / 1000, endMs / 1000, ...TEST_CODES);
+    .all(startMs / 1000, endMs / 1000, ...TEST_GROUPS);
 }
 
 /** 연구 기간 중인 참여자만 남겨 지문·어제 기록 수·경과일로 바꾼다. */
@@ -100,7 +100,7 @@ function buildParticipantStats(rows, now) {
 
 /** 어제 끝난 세션(TEST 제외)과 퍼널 판정에 필요한 참여자 정보. */
 function collectEndedSessions(db, { startMs, endMs }) {
-  const placeholders = [...TEST_CODES].map(() => "?").join(",");
+  const placeholders = [...TEST_GROUPS].map(() => "?").join(",");
   return db
     .prepare(
       `
@@ -121,7 +121,7 @@ function collectEndedSessions(db, { startMs, endMs }) {
         AND p.group_code NOT IN (${placeholders})
     `,
     )
-    .all(startMs / 1000, endMs / 1000, ...TEST_CODES);
+    .all(startMs / 1000, endMs / 1000, ...TEST_GROUPS);
 }
 
 /**
