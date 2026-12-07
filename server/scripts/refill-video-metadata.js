@@ -47,10 +47,12 @@ function countByKind(videos) {
 async function run(db, apiKey) {
   const targets = findIncompleteVideos(db);
   const targetIds = new Set(targets.map((v) => v.videoId));
+  // 다시 물을 기회가 다음 날뿐이라, 채널 조회가 실패하면 기다리지 않고 빈 채널 행을 두고 분야·길이를 저장한다
   const { fetched } = await fetchAndStoreVideoMetadata(
     db,
     [...targetIds],
     apiKey,
+    { channelGiveUpMs: 0 },
   );
   // 실행 중에 새로 들어온 기록은 이번 대상이 아니라 세지 않는다
   const remaining = findIncompleteVideos(db).filter((v) =>
