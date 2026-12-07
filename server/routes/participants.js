@@ -21,7 +21,7 @@ const STUDY_END_EVENTS = new Set(["modal_shown", "review_viewed"]);
 // 참여코드는 "사실상의 인증 수단"이라 별도 강한 인증은 두지 않되, 온라인 대입 시도를 비현실적으로 느리게 만드는 최소 방어선을 둔다.
 // 실제 참여자는 재설치당 1회만 호출하므로 15분에 5회면 정상 사용을 막지 않는다.
 const recoverRateLimit = rateLimiter({ windowMs: 15 * 60 * 1000, max: 5 });
-// 확인(GET /validate)과 등록(POST /)이 한도를 함께 쓰고, 명단에 없는 코드로 끝난 요청만 센다
+// 확인(GET /validate)과 등록(POST /)이 한도를 함께 쓰고, 틀린 코드(명단에 없거나 등록된 ID의 코드와 다름)로 끝난 요청만 센다
 const codeLookupRateLimit = rateLimiter({
   windowMs: 15 * 60 * 1000,
   max: 5,
