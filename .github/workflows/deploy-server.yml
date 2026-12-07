@@ -24,6 +24,21 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
+      # 서버 주소와 게시 확장 ID는 저장소에 두지 않는다. 틀리면 CORS·헬스체크가 깨지므로 서버를 건드리기 전에 멈춘다
+      - name: Check required secrets
+        env:
+          SERVER_URL: ${{ secrets.SERVER_URL }}
+          EXTENSION_ID: ${{ secrets.EXTENSION_ID }}
+        run: |
+          case "$SERVER_URL" in
+            https://*) ;;
+            *) echo "SERVER_URL secret이 https:// 주소가 아니라 배포를 중단합니다." >&2; exit 1 ;;
+          esac
+          if ! [[ "$EXTENSION_ID" =~ ^[a-p]{32}$ ]]; then
+            echo "EXTENSION_ID secret이 비었거나 확장 ID 형식(a~p 32자)이 아니라 배포를 중단합니다." >&2
+            exit 1
+          fi
+
       - name: Load SSH key
         uses: webfactory/ssh-agent@v0.10.0
         with:
@@ -82,17 +97,23 @@ jobs:
             echo "PERIOD_REVIEWS_PING_URL=${{ secrets.PERIOD_REVIEWS_PING_URL }}" >> server/.env
             echo "TODAY_REVIEWS_PING_URL=${{ secrets.TODAY_REVIEWS_PING_URL }}" >> server/.env
             echo "VIDEO_METADATA_REFILL_PING_URL=${{ secrets.VIDEO_METADATA_REFILL_PING_URL }}" >> server/.env
-            echo "HEALTH_URL=https://viewlens.site/health" >> server/.env
+            SERVER_URL="${{ secrets.SERVER_URL }}"
+            SERVER_URL="${SERVER_URL%/}"
+            echo "SERVER_URL=$SERVER_URL" >> server/.env
+            echo "EXTENSION_ID=${{ secrets.EXTENSION_ID }}" >> server/.env
+            echo "HEALTH_URL=$SERVER_URL/health" >> server/.env
             echo "ERROR_LOG_PATH=/home/ubuntu/.pm2/logs/youtube-bias-server-error.log" >> server/.env
             pm2 restart youtube-bias-server
 
       - name: Health check
+        env:
+          SERVER_URL: ${{ secrets.SERVER_URL }}
         run: |
           deadline=$((SECONDS + 60))
           while :; do
             left=$((deadline - SECONDS))
             [ "$left" -gt 0 ] || break
-            if curl -fsS --max-time $((left < 10 ? left : 10)) https://viewlens.site/health | grep -q '"db":"ok"'; then
+            if curl -fsS --max-time $((left < 10 ? left : 10)) "${SERVER_URL%/}/health" | grep -q '"db":"ok"'; then
               echo "health ok"
               exit 0
             fi
