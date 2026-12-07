@@ -63,8 +63,8 @@ module.exports = [
     },
   },
   {
-    // server/**, 루트 설정 파일, 루트 scripts/** — Node CommonJS
-    files: ["server/**/*.js", "scripts/**/*.js", "*.js"],
+    // server/**, research/**, 루트 설정 파일, 루트 scripts/** — Node CommonJS
+    files: ["server/**/*.js", "research/**/*.js", "scripts/**/*.js", "*.js"],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: "commonjs",

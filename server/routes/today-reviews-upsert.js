@@ -1,29 +1,39 @@
-// today_reviews upsert 로직
+// today_reviews upsert와 today_review_versions 이력 추가 로직
 //
 // 실제 암호화 DB 연결에 의존하지 않고 db 인스턴스를 인자로 받는 형태로 분리
 
+/** 두 표가 함께 쓰는 바인딩 값. 빠진 값은 NULL, 분포·%는 JSON 문자열로 바꾼다. */
+function toRow(payload) {
+  return {
+    anonymousId: payload.anonymousId,
+    reviewDate: payload.reviewDate,
+    sessionId: payload.sessionId ?? null,
+    sessionCount: payload.sessionCount ?? null,
+    videoCount: payload.videoCount ?? null,
+    validVideoCount: payload.validVideoCount ?? null,
+    timeSharePercents:
+      payload.timeSharePercents != null
+        ? JSON.stringify(payload.timeSharePercents)
+        : null,
+    categoryDistribution:
+      payload.categoryDistribution != null
+        ? JSON.stringify(payload.categoryDistribution)
+        : null,
+    entropy: payload.entropy ?? null,
+    review: payload.review ?? null,
+    reviewTopic: payload.reviewTopic ?? null,
+    source: payload.source ?? null,
+    promptVersion: payload.promptVersion ?? null,
+    llmStatus: payload.llmStatus ?? null,
+    failureReason: payload.failureReason ?? null,
+    geminiMs: payload.geminiMs ?? null,
+    genCount: payload.genCount ?? null,
+    generatedAt: payload.generatedAt,
+  };
+}
+
 /** (anonymousId, reviewDate) 기준으로 오늘 누적 리뷰 최신본을 upsert한다. */
 function upsertTodayReview(db, payload) {
-  const {
-    anonymousId,
-    reviewDate,
-    sessionCount,
-    videoCount,
-    validVideoCount,
-    timeSharePercents,
-    categoryDistribution,
-    entropy,
-    review,
-    reviewTopic,
-    source,
-    promptVersion,
-    llmStatus,
-    failureReason,
-    geminiMs,
-    genCount,
-    generatedAt,
-  } = payload;
-
   db.prepare(
     `INSERT INTO today_reviews
       (anonymousId, reviewDate, sessionCount, videoCount, validVideoCount, timeSharePercents,
@@ -53,30 +63,27 @@ function upsertTodayReview(db, payload) {
      WHERE excluded.genCount IS NULL
         OR today_reviews.genCount IS NULL
         OR excluded.genCount >= today_reviews.genCount`,
+  ).run({ ...toRow(payload), updatedAt: new Date().toISOString() });
+}
+
+/** 생성한 버전을 이력에 한 행 추가한다. 추가만 하고 고치거나 지우지 않는다. 입력 스냅샷은 이력에만 남긴다. */
+function insertTodayReviewVersion(db, payload) {
+  db.prepare(
+    `INSERT INTO today_review_versions
+      (anonymousId, reviewDate, sessionId, sessionCount, videoCount, validVideoCount, timeSharePercents,
+       categoryDistribution, entropy, review, reviewTopic, source, promptVersion, llmStatus, failureReason, geminiMs,
+       genCount, generatedAt, inputSnapshot)
+     VALUES
+      (@anonymousId, @reviewDate, @sessionId, @sessionCount, @videoCount, @validVideoCount, @timeSharePercents,
+       @categoryDistribution, @entropy, @review, @reviewTopic, @source, @promptVersion, @llmStatus, @failureReason, @geminiMs,
+       @genCount, @generatedAt, @inputSnapshot)`,
   ).run({
-    anonymousId,
-    reviewDate,
-    sessionCount: sessionCount ?? null,
-    videoCount: videoCount ?? null,
-    validVideoCount: validVideoCount ?? null,
-    timeSharePercents:
-      timeSharePercents != null ? JSON.stringify(timeSharePercents) : null,
-    categoryDistribution:
-      categoryDistribution != null
-        ? JSON.stringify(categoryDistribution)
+    ...toRow(payload),
+    inputSnapshot:
+      payload.inputSnapshot != null
+        ? JSON.stringify(payload.inputSnapshot)
         : null,
-    entropy: entropy ?? null,
-    review: review ?? null,
-    reviewTopic: reviewTopic ?? null,
-    source: source ?? null,
-    promptVersion: promptVersion ?? null,
-    llmStatus: llmStatus ?? null,
-    failureReason: failureReason ?? null,
-    geminiMs: geminiMs ?? null,
-    genCount: genCount ?? null,
-    generatedAt,
-    updatedAt: new Date().toISOString(),
   });
 }
 
-module.exports = { upsertTodayReview };
+module.exports = { upsertTodayReview, insertTodayReviewVersion };

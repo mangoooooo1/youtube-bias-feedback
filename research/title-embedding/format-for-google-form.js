@@ -7,7 +7,7 @@
  * 질문 28개를 만들면 된다(각 섹션 = 질문 하나, 유형은 "선형 배율(Linear scale) 1~5").
  *
  * 사용:
- *   node server/scripts/format-for-google-form.js
+ *   node research/title-embedding/format-for-google-form.js
  *   (output/ 안의 최신 rating-sheet-*.json을 자동으로 찾는다. 다른 파일을 쓰려면
  *    RATING_SHEET_PATH로 지정)
  */

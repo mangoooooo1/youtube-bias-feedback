@@ -9,8 +9,8 @@
  * 다만 검증방법론 문서 4절대로 이 결과는 "방향성 확인"이지 확정 근거가 아니다.
  *
  * 사용:
- *   node server/scripts/compare-diversity-metrics.js
- *   EMBEDDING_PATH=... RATING_KEY_PATH=... node server/scripts/compare-diversity-metrics.js
+ *   node research/title-embedding/compare-diversity-metrics.js
+ *   EMBEDDING_PATH=... RATING_KEY_PATH=... node research/title-embedding/compare-diversity-metrics.js
  */
 const fs = require("fs");
 const path = require("path");

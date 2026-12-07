@@ -210,6 +210,7 @@ router.post("/", requireParticipant, async (req, res, next) => {
       ? null
       : await generateAndStoreTodayReview(db, {
           anonymousId,
+          sessionId: req.body.sessionId,
           apiKey: process.env.TODAY_REVIEW_GEMINI_API_KEY,
         });
     if (generated) {

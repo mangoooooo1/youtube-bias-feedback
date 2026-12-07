@@ -56,6 +56,28 @@ function createTestDb() {
     );
     CREATE UNIQUE INDEX idx_today_reviews_participant_date
       ON today_reviews(anonymousId, reviewDate);
+    CREATE TABLE today_review_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      anonymousId TEXT NOT NULL,
+      reviewDate TEXT NOT NULL,
+      sessionId TEXT,
+      sessionCount INTEGER,
+      videoCount INTEGER,
+      validVideoCount INTEGER,
+      timeSharePercents TEXT,
+      categoryDistribution TEXT,
+      entropy REAL,
+      review TEXT,
+      reviewTopic TEXT,
+      source TEXT,
+      promptVersion TEXT,
+      llmStatus TEXT,
+      failureReason TEXT,
+      geminiMs INTEGER,
+      genCount INTEGER,
+      generatedAt TEXT NOT NULL,
+      inputSnapshot TEXT
+    );
   `);
   return db;
 }
@@ -319,5 +341,53 @@ describe("generate-daily-today-reviews run", () => {
     expect(summary.skipped).toBe(1);
     expect(summary.created).toBe(1);
     expect(reviewRow(db, "fine", "2026-03-10").llmStatus).toBe("success");
+  });
+
+  it("자정 배치가 만든 리뷰도 이력에 남기고, 세션이 일으킨 생성이 아니므로 sessionId는 비워 둔다", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const db = createTestDb();
+    addParticipant(db, "con", "CON");
+    addVideo(db, "con", "2026-03-10T09:00:00+09:00");
+    global.fetch = vi.fn().mockResolvedValue(geminiOk());
+
+    await runAt(db);
+
+    expect(
+      db
+        .prepare(
+          "SELECT reviewDate, sessionId, genCount, llmStatus, review FROM today_review_versions WHERE anonymousId = ?",
+        )
+        .all("con"),
+    ).toEqual([
+      {
+        reviewDate: "2026-03-10",
+        sessionId: null,
+        genCount: 1,
+        llmStatus: "success",
+        review: "관찰 문장",
+      },
+    ]);
+  });
+
+  it("자정 배치가 만든 버전의 입력 스냅샷에는 그날 본 기록만 담는다", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const db = createTestDb();
+    addParticipant(db, "con", "CON");
+    addVideo(db, "con", "2026-03-10T09:00:00+09:00");
+    const dayEventId = `e-${seq}`;
+    // 크론 이후(오늘) 본 기록은 어제 버전의 입력이 아니다
+    addVideo(db, "con", "2026-03-11T00:10:00+09:00");
+    global.fetch = vi.fn().mockResolvedValue(geminiOk());
+
+    await runAt(db);
+
+    const { inputSnapshot } = db
+      .prepare(
+        "SELECT inputSnapshot FROM today_review_versions WHERE anonymousId = ? AND reviewDate = '2026-03-10'",
+      )
+      .get("con");
+    expect(JSON.parse(inputSnapshot).map((s) => s.eventId)).toEqual([
+      dayEventId,
+    ]);
   });
 });

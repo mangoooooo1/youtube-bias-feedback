@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import Database from "better-sqlite3-multiple-ciphers";
 import { run, shouldFail } from "../../scripts/generate-period-reviews.js";
+import { aggregateViewing } from "../../pipeline/viewing-aggregate.js";
 import {
   TOTAL_DAYS,
   DAYS_PER_PERIOD,
@@ -99,7 +100,8 @@ function createTestDb() {
       llmStatus TEXT,
       failureReason TEXT,
       geminiMs INTEGER,
-      generatedAt TEXT NOT NULL
+      generatedAt TEXT NOT NULL,
+      inputSnapshot TEXT
     );
   `);
   return db;
@@ -257,6 +259,87 @@ describe("generate-period-reviews.js — run()", () => {
     expect(row.validVideoCount).toBe(1);
     expect(row.weightedEntropy).toBe(0);
     expect(JSON.parse(row.weightedCategoryDistribution)).toEqual({ 음악: 1 });
+  });
+
+  it("이력 행에 그 구간 기록의 입력 스냅샷을 남기고, 스냅샷만으로 다시 계산한 유효 영상 수·분포가 그 행의 값과 같다", async () => {
+    const id = "snapshot-user";
+    db.prepare(
+      "INSERT INTO participants (anonymousId, group_code, installDate) VALUES (?, 'EXP', ?)",
+    ).run(id, INSTALL_DATE);
+    const add = (eventId, watchedAt, props = {}) => {
+      const {
+        categoryId = "10",
+        durationSeconds = 600,
+        watchedSeconds = 300,
+        wasBackgrounded = 0,
+        withMetadata = true,
+      } = props;
+      if (withMetadata) {
+        db.prepare(
+          "INSERT INTO video_metadata (videoId, categoryId, durationSeconds) VALUES (?, ?, ?)",
+        ).run(`vid-${eventId}`, categoryId, durationSeconds);
+      }
+      db.prepare(
+        `INSERT INTO video_events (eventId, anonymousId, videoId, title, watchedAt, watchedSeconds, wasBackgrounded)
+         VALUES (?, ?, ?, '영상', ?, ?, ?)`,
+      ).run(
+        eventId,
+        id,
+        `vid-${eventId}`,
+        watchedAt,
+        watchedSeconds,
+        wasBackgrounded,
+      );
+    };
+    add("p1-music", periodDayAt(1, 0, "10:00:00"));
+    add("p1-game-bg", periodDayAt(1, 0, "11:00:00"), {
+      categoryId: "20",
+      durationSeconds: 7 * 3600,
+      watchedSeconds: 10 * 3600,
+      wasBackgrounded: 1,
+    });
+    add("p1-short", periodDayAt(1, 1, "10:00:00"), { watchedSeconds: 5 });
+    add("p1-no-meta", periodDayAt(1, 1, "11:00:00"), { withMetadata: false });
+    add("p2-music", periodDayAt(2, 0, "10:00:00"));
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: '{"topic":"음악","feedback":"관찰 문장"}' }],
+            },
+          },
+        ],
+      }),
+    });
+
+    await run(db, "fake-key");
+
+    const row = db
+      .prepare(
+        "SELECT * FROM period_review_versions WHERE anonymousId = ? AND periodIndex = 1",
+      )
+      .get(id);
+    const snapshot = JSON.parse(row.inputSnapshot);
+    expect(snapshot.map((s) => s.eventId)).toEqual([
+      "p1-music",
+      "p1-game-bg",
+      "p1-short",
+      "p1-no-meta",
+    ]);
+    const recomputed = aggregateViewing(snapshot);
+    expect({
+      validVideoCount: recomputed.validCount,
+      categoryDistribution: recomputed.analysisDistribution,
+      weightedCategoryDistribution: recomputed.weightedDistribution,
+    }).toEqual({
+      validVideoCount: row.validVideoCount,
+      categoryDistribution: JSON.parse(row.categoryDistribution),
+      weightedCategoryDistribution: JSON.parse(
+        row.weightedCategoryDistribution,
+      ),
+    });
   });
 
   it("기간 안에서 멈췄다 이어 본 두 기록은 한 시청으로 세어 영상 수·유효 영상 수가 1이다", async () => {

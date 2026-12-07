@@ -138,13 +138,19 @@ router.patch("/:eventId", requireParticipant, (req, res, next) => {
     playedSeconds,
   } = req.body;
 
+  // 수신 시각은 값이 바뀔 때만 남긴다(SET의 비교는 바꾸기 전 값). 재시도로 같은 값이 다시 와도 처음 받은 시각을 지킨다.
+  // WHERE에 넣으면 같은 값 재전송이 404가 되므로 SET 안에서만 가른다
   let result;
   try {
     result = db
       .prepare(
         `UPDATE video_events SET watchedSeconds = @watchedSeconds,
            playbackRate = @playbackRate, wasBackgrounded = @wasBackgrounded,
-           playedSeconds = @playedSeconds
+           playedSeconds = @playedSeconds,
+           watchStatsReceivedAt = CASE
+             WHEN watchedSeconds IS NOT @watchedSeconds OR playbackRate IS NOT @playbackRate
+               OR wasBackgrounded IS NOT @wasBackgrounded OR playedSeconds IS NOT @playedSeconds
+             THEN @receivedAt ELSE watchStatsReceivedAt END
          WHERE eventId = @eventId AND anonymousId = @anonymousId`,
       )
       .run({
@@ -154,6 +160,7 @@ router.patch("/:eventId", requireParticipant, (req, res, next) => {
         playbackRate: playbackRate ?? null,
         wasBackgrounded: wasBackgrounded === undefined ? null : wasBackgrounded,
         playedSeconds: readPlayedSeconds(playedSeconds),
+        receivedAt: new Date().toISOString(),
       });
   } catch (err) {
     return next(err);

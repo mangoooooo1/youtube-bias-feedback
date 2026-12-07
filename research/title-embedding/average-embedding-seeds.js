@@ -12,10 +12,10 @@
  * 접두사 + 가장 최신 타임스탬프이므로 자동 탐색에도 잡힘).
  *
  * 사용:
- *   K=8 node server/scripts/average-embedding-seeds.js
+ *   K=8 node research/title-embedding/average-embedding-seeds.js
  *   (output/ 안에서 embedding-cluster-diversity-*-k8-seed*-*.json 전부를 찾아 평균)
  *   또는 특정 파일만 지정:
- *   FILES=path1.json,path2.json,... node server/scripts/average-embedding-seeds.js
+ *   FILES=path1.json,path2.json,... node research/title-embedding/average-embedding-seeds.js
  */
 const fs = require("fs");
 const path = require("path");

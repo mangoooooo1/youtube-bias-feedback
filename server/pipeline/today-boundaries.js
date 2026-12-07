@@ -10,7 +10,10 @@
 // 기간 계산(period-boundaries.js의 kstDateStr, 화면 표시용 dateStr)과 동일하게 KST(Asia/Seoul)
 // 고정 기준을 쓴다. 참여자 대부분이 KST권이라 실제 영향은 거의 없을 것으로 보인다.
 const { kstDateStr } = require("./period-boundaries");
-const { aggregateViewing } = require("./viewing-aggregate");
+const {
+  aggregateViewing,
+  reviewInputSnapshot,
+} = require("./viewing-aggregate");
 const { groupTitlesByCategory } = require("./review-titles");
 
 /** 본 시각을 KST 날짜로 바꾼다. 파싱할 수 없으면 null. */
@@ -57,6 +60,8 @@ function aggregateTodayCumulative({ events, now = new Date() }) {
     countDistribution: aggregate.countDistribution,
     chartCount: aggregate.chartCount,
     titleGroups: groupTitlesByCategory(todayEvents),
+    // 리뷰 이력에 남기는 이 계산의 입력
+    inputSnapshot: reviewInputSnapshot(todayEvents),
   };
 }
 

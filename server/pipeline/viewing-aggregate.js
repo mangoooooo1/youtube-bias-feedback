@@ -109,6 +109,16 @@ function mergeWatchGroup(group, options) {
  */
 function mergeResumedWatches(entries, options) {
   if (!entries.some((e) => e.resumedFromEventId)) return entries;
+  return groupResumedIndexes(entries).map((group) =>
+    mergeWatchGroup(
+      group.map((i) => entries[i]),
+      options,
+    ),
+  );
+}
+
+/** resumedFromEventId로 이어진 기록의 위치 묶음. 묶음의 첫 기록이 나온 순서다 */
+function groupResumedIndexes(entries) {
   const indexById = new Map();
   entries.forEach((e, i) => {
     if (e.eventId) indexById.set(e.eventId, i);
@@ -128,12 +138,12 @@ function mergeResumedWatches(entries, options) {
     if (j !== undefined) parent[find(i)] = find(j);
   });
   const groups = new Map();
-  entries.forEach((e, i) => {
+  entries.forEach((_, i) => {
     const root = find(i);
     if (!groups.has(root)) groups.set(root, []);
-    groups.get(root).push(e);
+    groups.get(root).push(i);
   });
-  return [...groups.values()].map((group) => mergeWatchGroup(group, options));
+  return [...groups.values()];
 }
 
 /**
@@ -234,6 +244,31 @@ function aggregateViewing(
 }
 
 /**
+ * 리뷰 이력에 남기는 입력 스냅샷. 기록마다 나중에 바뀔 수 있는 집계 입력과 그 기록이 속한 시청의 판정(reason)을 담는다.
+ * 판정은 aggregateViewing과 같다(null이면 비중에 들어감, 이어 본 조각은 묶음의 판정). 제목·본 시각은 담지 않는다.
+ * 받은 순서(본 시각 순) 그대로 aggregateViewing에 넣으면 같은 집계가 나온다.
+ * @param {Array<object>} entries - aggregateViewing에 넣은 영상 기록
+ */
+function reviewInputSnapshot(entries) {
+  const reasons = [];
+  for (const group of groupResumedIndexes(entries)) {
+    const reason = excludedReason(
+      mergeWatchGroup(group.map((i) => entries[i])),
+    );
+    for (const i of group) reasons[i] = reason;
+  }
+  return entries.map((e, i) => ({
+    eventId: e.eventId ?? null,
+    resumedFromEventId: e.resumedFromEventId ?? null,
+    watchedSeconds: e.watchedSeconds ?? null,
+    wasBackgrounded: e.wasBackgrounded ?? null,
+    categoryId: e.categoryId ?? null,
+    durationSeconds: e.durationSeconds ?? null,
+    reason: reasons[i],
+  }));
+}
+
+/**
  * 영상을 본 시각(KST 날짜) 기준으로 나눠 날짜별로 aggregateViewing을 계산한다.
  * @returns {Array<object>} 날짜 오름차순, 각 항목은 { date, ...aggregateViewing }
  */
@@ -260,4 +295,5 @@ module.exports = {
   mergeResumedWatches,
   aggregateViewing,
   aggregateViewingByDay,
+  reviewInputSnapshot,
 };
