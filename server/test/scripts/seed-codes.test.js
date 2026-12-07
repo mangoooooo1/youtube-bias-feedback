@@ -152,9 +152,20 @@ describe("group 검증", () => {
     expect(seedCodes(db, rows)).toEqual({ inserted: 2, total: 2 });
   });
 
+  it("연구자 확인용 TEST-EXP·TEST-CON 그룹을 받는다(소문자도 대문자로)", () => {
+    const rows = parseCodesCsv(
+      "code,group\nVL-AAA2,TEST-EXP\nVL-BBB3,test-con",
+    );
+    expect(seedCodes(db, rows)).toEqual({ inserted: 2, total: 2 });
+    expect(issued()).toEqual([
+      { code: "VL-AAA2", group_code: "TEST-EXP" },
+      { code: "VL-BBB3", group_code: "TEST-CON" },
+    ]);
+  });
+
   it.each([
     ["오타", "EPX"],
-    ["테스트 그룹", "TEST-EXP"],
+    ["붙임표 없는 테스트 그룹", "TESTEXP"],
   ])(
     "%s group(%s)이 있으면 줄 번호와 값을 알리고 코드는 메시지에 넣지 않는다",
     (_label, group) => {
@@ -178,11 +189,11 @@ describe("group 검증", () => {
 
 describe("generate-codes → seed-codes 왕복", () => {
   it("generate-codes가 만든 CSV를 그대로 읽어 생성한 code와 group이 모두 등록된다", () => {
-    const rows = generateCodes({ exp: 3, con: 2 });
+    const rows = generateCodes({ exp: 3, con: 2, testExp: 1, testCon: 1 });
 
     const result = seedCodes(db, parseCodesCsv(toCsv(rows)));
 
-    expect(result).toEqual({ inserted: 5, total: 5 });
+    expect(result).toEqual({ inserted: 7, total: 7 });
     expect(issued()).toEqual(
       rows
         .map((r) => ({ code: r.code, group_code: r.group }))

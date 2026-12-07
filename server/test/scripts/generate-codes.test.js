@@ -84,15 +84,38 @@ describe("generateCodes", () => {
     expect(rows.map((r) => r.code)).toEqual(["VL-AAAA", "VL-BBBB"]);
   });
 
-  it("두 그룹 합계가 코드 공간을 넘으면 생성 전에 오류를 낸다", () => {
+  it.each([
+    ["참여자 그룹", { exp: 1, con: CODE_SPACE }],
+    ["TEST 그룹 포함", { exp: CODE_SPACE, con: 0, testExp: 1 }],
+  ])("%s 합계가 코드 공간을 넘으면 생성 전에 오류를 낸다", (_label, counts) => {
     // 검사가 빠지면 같은 코드만 나와 무한 루프가 되므로, 난수를 뽑는 순간 실패시킨다
     const neverCalled = () => {
       throw new Error("생성 전에 막혀야 합니다");
     };
 
-    expect(() =>
-      generateCodes({ exp: 1, con: CODE_SPACE }, neverCalled),
-    ).toThrow(`두 그룹 합쳐 최대 ${CODE_SPACE}개까지`);
+    expect(() => generateCodes(counts, neverCalled)).toThrow(
+      `모든 그룹 합쳐 최대 ${CODE_SPACE}개까지`,
+    );
+  });
+
+  it("연구자 확인용 TEST 그룹 코드도 같은 형식으로 만들고 다른 그룹과 겹치지 않는다", () => {
+    const parseParticipantCode = loadParseParticipantCode();
+    const rows = generateCodes({ exp: 20, con: 20, testExp: 2, testCon: 1 });
+
+    expect(rows.filter((r) => r.group === "TEST-EXP")).toHaveLength(2);
+    expect(rows.filter((r) => r.group === "TEST-CON")).toHaveLength(1);
+    expect(new Set(rows.map((r) => r.code)).size).toBe(43);
+    // 글자 그대로의 TEST-EXP와 달리 코드만으로는 연구자용인지 알 수 없다
+    for (const { code } of rows.filter((r) => r.group.startsWith("TEST"))) {
+      expect(parseParticipantCode(code)).toEqual({ group: null, code });
+    }
+  });
+
+  it("TEST 그룹 개수를 주지 않으면 TEST 코드를 만들지 않는다", () => {
+    const rows = generateCodes({ exp: 3, con: 3 });
+    expect(rows.every((r) => r.group === "EXP" || r.group === "CON")).toBe(
+      true,
+    );
   });
 
   it("코드 공간과 같은 개수는 모든 조합을 한 번씩 만들어 채운다", () => {
@@ -144,11 +167,28 @@ describe("CSV 출력", () => {
 });
 
 describe("parseArgs", () => {
-  it("개수를 정수로 읽는다", () => {
+  it("개수를 정수로 읽고, TEST 그룹을 생략하면 0개다", () => {
     expect(parseArgs(["--exp", "20", "--con", "20"])).toMatchObject({
       exp: 20,
       con: 20,
+      testExp: 0,
+      testCon: 0,
     });
+  });
+
+  it("--test-exp·--test-con을 읽는다", () => {
+    expect(
+      parseArgs([
+        "--exp",
+        "0",
+        "--con",
+        "0",
+        "--test-exp",
+        "1",
+        "--test-con",
+        "2",
+      ]),
+    ).toMatchObject({ exp: 0, con: 0, testExp: 1, testCon: 2 });
   });
 
   it.each([
@@ -156,6 +196,8 @@ describe("parseArgs", () => {
     [["--exp", "-1", "--con", "20"]],
     [["--exp", "2.5", "--con", "20"]],
     [["--exp", "20", "--con", "20", "--grp", "x"]],
+    [["--exp", "1", "--con", "1", "--test-exp", "-1"]],
+    [["--exp", "1", "--con", "1", "--test-con", "x"]],
   ])("잘못된 인자 %j는 거부한다", (argv) => {
     expect(() => parseArgs(argv)).toThrow();
   });

@@ -90,15 +90,6 @@ function buildTestRouter() {
           "발급되지 않은 참여 코드입니다.",
           "participantCode",
         );
-
-      case "invalid_group_code":
-        return fail(
-          res,
-          400,
-          ERROR_CODES.INVALID_FIELD_VALUE,
-          "group_code 필드가 올바르지 않습니다.",
-          "group_code",
-        );
       default:
         return success(res);
     }
@@ -137,6 +128,10 @@ function seedIssuedCode(code, group_code) {
     group_code,
   );
 }
+
+// 연구자 확인용 코드도 발급 명단에 TEST 그룹으로 넣는다
+const TEST_CODE = "VL-TCN3";
+const seedTestCode = () => seedIssuedCode(TEST_CODE, "TEST-CON");
 
 beforeEach(() => {
   db.exec("DELETE FROM participants");
@@ -181,14 +176,21 @@ describe("POST /api/participants", () => {
     );
   });
 
-  it("발급 코드 명단이 비어 있어도 TEST 코드는 등록된다", async () => {
+  it("글자 그대로의 TEST 코드는 명단에 없으면 등록되지 않는다", async () => {
     const res = await request(app).post("/api/participants").send({
       anonymousId: "a1",
       group_code: "TEST-CON",
       installDate: "2026-08-13T00:00:00Z",
       participantCode: "TEST-CON",
     });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({
+      code: "INVALID_FIELD_VALUE",
+      detail: "participantCode",
+    });
+    expect(db.prepare("SELECT COUNT(*) AS c FROM participants").get().c).toBe(
+      0,
+    );
   });
 
   it.each(["anonymousId", "group_code", "installDate"])(
@@ -235,11 +237,12 @@ describe("POST /api/participants", () => {
   ])(
     "installDate가 %s(%s)이면 400을 반환하고 저장하지 않는다",
     async (_label, installDate) => {
+      seedTestCode();
       const res = await request(app).post("/api/participants").send({
         anonymousId: "a1",
         group_code: "TEST-CON",
         installDate,
-        participantCode: "TEST-CON",
+        participantCode: TEST_CODE,
       });
       expect(res.status).toBe(400);
       expect(res.body).toMatchObject({
@@ -260,11 +263,12 @@ describe("POST /api/participants", () => {
     "installDate가 %s 형식이면 같은 순간의 UTC ISO로 정규화해 저장한다",
     async (_label, installDate, expected) => {
       vi.setSystemTime(new Date("2026-09-01T04:00:00Z"));
+      seedTestCode();
       const res = await request(app).post("/api/participants").send({
         anonymousId: "a1",
         group_code: "TEST-CON",
         installDate,
-        participantCode: "TEST-CON",
+        participantCode: TEST_CODE,
       });
       expect(res.status).toBe(200);
       expect(
@@ -280,11 +284,12 @@ describe("POST /api/participants", () => {
     const installDate = new Date(
       Date.UTC(2026, 8, 1, 3, 4, 5, 678),
     ).toISOString();
+    seedTestCode();
     const res = await request(app).post("/api/participants").send({
       anonymousId: "a1",
       group_code: "TEST-CON",
       installDate,
-      participantCode: "TEST-CON",
+      participantCode: TEST_CODE,
     });
     expect(res.status).toBe(200);
     expect(
@@ -360,12 +365,13 @@ describe("POST /api/participants", () => {
       expect(row.group_code).toBe("CON"); // 명단이 권위
     });
 
-    it("TEST 코드는 명단 검증 없이 코드와 같은 집단으로 저장된다", async () => {
+    it("연구자 확인용 코드는 클라이언트가 보낸 집단이 아니라 명단의 TEST 그룹으로 저장된다", async () => {
+      seedIssuedCode("VL-TEX2", "TEST-EXP");
       const res = await request(app).post("/api/participants").send({
         anonymousId: "a1",
-        group_code: "TEST-EXP",
+        group_code: "EXP",
         installDate: "2026-08-13T00:00:00Z",
-        participantCode: "TEST-EXP",
+        participantCode: "VL-TEX2",
       });
       expect(res.status).toBe(200);
 
@@ -455,12 +461,14 @@ describe("POST /api/participants — 이미 등록된 ID로 다시 등록", () =
     },
   );
 
-  it("TEST-EXP로 등록한 ID를 TEST-CON으로 다시 등록하면 400이고 서버의 집단·설치일은 처음 값 그대로다", async () => {
+  it("TEST-EXP 코드로 등록한 ID를 TEST-CON 코드로 다시 등록하면 400이고 서버의 집단·설치일은 처음 값 그대로다", async () => {
+    seedIssuedCode("VL-TEX2", "TEST-EXP");
+    seedTestCode();
     const first = {
       anonymousId: "t1",
       group_code: "TEST-EXP",
       installDate: installDateFromNow(-HOUR_MS),
-      participantCode: "TEST-EXP",
+      participantCode: "VL-TEX2",
     };
     expect((await register(first)).status).toBe(200);
 
@@ -468,24 +476,26 @@ describe("POST /api/participants — 이미 등록된 ID로 다시 등록", () =
       anonymousId: "t1",
       group_code: "TEST-CON",
       installDate: installDateFromNow(0),
-      participantCode: "TEST-CON",
+      participantCode: TEST_CODE,
     });
     expect(res.status).toBe(400);
     expect(participantRow("t1")).toEqual({
-      participantCode: "TEST-EXP",
+      participantCode: "VL-TEX2",
       group_code: "TEST-EXP",
       installDate: first.installDate,
     });
   });
 });
 
-describe("POST /api/participants — TEST 코드는 코드와 같은 집단으로만 등록된다", () => {
+describe("POST /api/participants — 글자 그대로의 TEST 코드는 받지 않는다", () => {
+  beforeEach(() => {
+    seedTestCode();
+  });
+
   it.each([
+    ["TEST-EXP", "TEST-EXP"],
+    ["TEST-CON", "TEST-CON"],
     ["TEST-EXP", "EXP"],
-    ["TEST-EXP", "CON"],
-    ["TEST-EXP", "TEST-CON"],
-    ["TEST-CON", "TEST-EXP"],
-    ["TEST-CON", "ANY-GROUP"],
   ])(
     "%s 코드에 집단 %s를 보내면 400이고 저장하지 않는다",
     async (participantCode, group_code) => {
@@ -506,6 +516,7 @@ describe("POST /api/participants — 새 등록의 설치일은 서버 시각 �
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-09-01T00:00:00.000Z"));
+    seedTestCode();
   });
 
   afterEach(() => {
@@ -521,7 +532,7 @@ describe("POST /api/participants — 새 등록의 설치일은 서버 시각 �
       anonymousId: "a1",
       group_code: "TEST-CON",
       installDate: installDateFromNow(offsetMs),
-      participantCode: "TEST-CON",
+      participantCode: TEST_CODE,
     });
     expect(res.status).toBe(400);
     expect(participantCount()).toBe(0);
@@ -539,7 +550,7 @@ describe("POST /api/participants — 새 등록의 설치일은 서버 시각 �
         anonymousId: "a1",
         group_code: "TEST-CON",
         installDate: installDateFromNow(offsetMs),
-        participantCode: "TEST-CON",
+        participantCode: TEST_CODE,
       });
       expect(res.status).toBe(expectedStatus);
       expect(participantCount()).toBe(expectedStatus === 200 ? 1 : 0);
@@ -564,14 +575,19 @@ describe("POST /api/participants — 새 등록의 설치일은 서버 시각 �
 });
 
 describe("POST /api/participants — 확장이 실제로 보내는 값은 계속 등록된다", () => {
+  beforeEach(() => {
+    seedIssuedCode("REAL-CODE", "CON");
+    seedIssuedCode("VL-TEX2", "TEST-EXP");
+    seedTestCode();
+  });
+
   it.each([
-    ["TEST-EXP", "TEST-EXP"],
-    ["TEST-CON", "TEST-CON"],
+    ["VL-TEX2", "TEST-EXP"],
+    [TEST_CODE, "TEST-CON"],
     ["REAL-CODE", "CON"],
   ])(
     "%s 코드와 집단 %s, 방금 만든 설치일로 등록된다",
     async (participantCode, group_code) => {
-      seedIssuedCode("REAL-CODE", "CON");
       const installDate = installDateFromNow(0);
       const res = await register({
         anonymousId: "a1",
@@ -593,7 +609,7 @@ describe("POST /api/participants — 확장이 실제로 보내는 값은 계속
       anonymousId: "a1",
       group_code: "TEST-CON",
       installDate: installDateFromNow(30 * 1000),
-      participantCode: "TEST-CON",
+      participantCode: TEST_CODE,
     });
     expect(res.status).toBe(200);
   });
@@ -606,19 +622,36 @@ describe("GET /api/participants/validate", () => {
     expect(res.body.code).toBe("MISSING_REQUIRED_FIELD");
   });
 
-  it("발급 명단이 비어 있으면 TEST 코드가 아닌 코드는 valid:false다", async () => {
+  it.each(["ANY-CODE", "TEST-EXP"])(
+    "발급 명단이 비어 있으면 %s도 valid:false다",
+    async (code) => {
+      const res = await request(app)
+        .get("/api/participants/validate")
+        .query({ code });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual({ valid: false });
+    },
+  );
+
+  it("글자 그대로의 TEST 코드는 명단에 없으면 valid:false다", async () => {
+    seedIssuedCode("REAL-CODE", "CON");
+    seedIssuedCode("VL-TEX2", "TEST-EXP");
     const res = await request(app)
       .get("/api/participants/validate")
-      .query({ code: "ANY-CODE" });
+      .query({ code: "test-exp" });
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({ valid: false });
   });
 
-  it("TEST 코드는 명단과 무관하게 항상 유효하고 previouslyRegistered는 항상 false다", async () => {
-    seedIssuedCode("REAL-CODE", "CON");
+  it("명단의 TEST 그룹 코드는 그 그룹을 돌려주고, 등록 이력이 있어도 previouslyRegistered는 false다", async () => {
+    seedIssuedCode("VL-TEX2", "TEST-EXP");
+    db.prepare(
+      "INSERT INTO participants (anonymousId, participantCode, group_code, installDate) VALUES (?, ?, ?, ?)",
+    ).run("r1", "VL-TEX2", "TEST-EXP", "2026-08-13T00:00:00Z");
+
     const res = await request(app)
       .get("/api/participants/validate")
-      .query({ code: "test-exp" }); // 소문자로 보내도 대문자로 정규화되는지 함께 확인
+      .query({ code: "vl-tex2" }); // 소문자로 보내도 대문자로 정규화되는지 함께 확인
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({
       valid: true,

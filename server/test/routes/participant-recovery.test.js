@@ -1,11 +1,12 @@
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
 import Database from "better-sqlite3-multiple-ciphers";
 import {
-  TEST_CODES,
+  TEST_GROUPS,
   isPreviouslyRegistered,
   findEarliestParticipant,
 } from "../../routes/participant-recovery.js";
 
+// 실제 참여자 코드는 발급 명단에 있다. 각 describe가 쓰는 코드를 미리 넣어 둔다
 function createTestDb() {
   const db = new Database(":memory:");
   db.exec(`
@@ -16,6 +17,13 @@ function createTestDb() {
       group_code TEXT NOT NULL,
       installDate TEXT NOT NULL
     );
+    CREATE TABLE issued_codes (
+      code TEXT PRIMARY KEY,
+      group_code TEXT NOT NULL
+    );
+    INSERT INTO issued_codes (code, group_code) VALUES
+      ('QWE-K7M2', 'EXP'), ('ASD-9X3P', 'CON'),
+      ('VL-TEX2', 'TEST-EXP'), ('VL-TCN3', 'TEST-CON');
   `);
   return db;
 }
@@ -54,13 +62,17 @@ describe("isPreviouslyRegistered", () => {
     expect(isPreviouslyRegistered(db, "QWE-K7M2")).toBe(true);
   });
 
-  it.each([...TEST_CODES])(
-    "%s는 등록 이력과 무관하게 항상 false를 반환한다",
-    (code) => {
+  it.each([
+    ["VL-TEX2", "TEST-EXP"],
+    ["VL-TCN3", "TEST-CON"],
+  ])(
+    "명단의 TEST 그룹 코드(%s → %s)는 등록 이력과 무관하게 항상 false를 반환한다",
+    (code, group) => {
+      expect(TEST_GROUPS.has(group)).toBe(true);
       insertParticipant(db, {
         anonymousId: "researcher-1",
         participantCode: code,
-        groupCode: code,
+        groupCode: group,
         installDate: "2026-06-01T00:00:00+09:00",
       });
       expect(isPreviouslyRegistered(db, code)).toBe(false);
@@ -83,11 +95,27 @@ describe("findEarliestParticipant", () => {
     expect(findEarliestParticipant(db, "QWE-K7M2")).toBeNull();
   });
 
-  it("빈 코드나 TEST 코드는 조회 없이 null을 반환한다", () => {
+  it("빈 코드나 명단의 TEST 그룹 코드는 null을 반환한다", () => {
+    insertParticipant(db, {
+      anonymousId: "researcher-1",
+      participantCode: "VL-TEX2",
+      groupCode: "TEST-EXP",
+      installDate: "2026-06-01T00:00:00+09:00",
+    });
     expect(findEarliestParticipant(db, "")).toBeNull();
     expect(findEarliestParticipant(db, null)).toBeNull();
+    expect(findEarliestParticipant(db, "VL-TEX2")).toBeNull();
+  });
+
+  // 예전에는 글자 그대로의 TEST-EXP로 등록할 수 있었다. 그 행의 토큰이 복구로 나가면 안 된다
+  it("명단에 없는 코드로 등록된 옛 행은 복구 대상이 아니다", () => {
+    insertParticipant(db, {
+      anonymousId: "legacy-test",
+      participantCode: "TEST-EXP",
+      groupCode: "TEST-EXP",
+      installDate: "2026-06-01T00:00:00+09:00",
+    });
     expect(findEarliestParticipant(db, "TEST-EXP")).toBeNull();
-    expect(findEarliestParticipant(db, "TEST-CON")).toBeNull();
   });
 
   it("등록된 참여자의 anonymousId/installDate/group_code를 반환한다", () => {

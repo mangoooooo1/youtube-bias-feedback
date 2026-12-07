@@ -7,17 +7,23 @@ import {
   createCorsPolicy,
 } from "../../middleware/corsPolicy.js";
 
-// 상수를 불러오지 않고 직접 적어, 게시 확장 ID가 바뀌면 테스트가 잡아내게 한다
-const VIEWLENS_ORIGIN = "chrome-extension://hdoachgdmhdlbgbacaffihocdjagjecp";
+// 운영 서버는 게시 확장 ID와 서버 주소를 환경변수로 받는다. 테스트는 가짜 값을 쓴다
+const EXTENSION_ID = "p".repeat(32);
+const PROD_ENV = {
+  NODE_ENV: "production",
+  EXTENSION_ID,
+  SERVER_URL: "https://api.example.com",
+};
+const VIEWLENS_ORIGIN = `chrome-extension://${EXTENSION_ID}`;
 
 describe("isAllowedOrigin — 기본 허용 목록", () => {
-  const allowed = buildAllowedOrigins({ NODE_ENV: "production" });
+  const allowed = buildAllowedOrigins(PROD_ENV);
 
   it("origin이 없는 요청(curl, 헬스체크)은 허용한다", () => {
     expect(isAllowedOrigin(undefined, allowed)).toBe(true);
   });
 
-  it("게시된 ViewLens 확장은 허용한다", () => {
+  it("EXTENSION_ID로 받은 게시 확장은 허용한다", () => {
     expect(isAllowedOrigin(VIEWLENS_ORIGIN, allowed)).toBe(true);
   });
 
@@ -52,9 +58,38 @@ describe("isAllowedOrigin — 기본 허용 목록", () => {
     expect(isAllowedOrigin(origin, allowed)).toBe(false);
   });
 
-  it("자체 도메인 viewlens.site는 허용한다", () => {
-    expect(isAllowedOrigin("https://viewlens.site", allowed)).toBe(true);
+  it("SERVER_URL의 출처는 허용한다", () => {
+    expect(isAllowedOrigin("https://api.example.com", allowed)).toBe(true);
   });
+});
+
+describe("buildAllowedOrigins — EXTENSION_ID·SERVER_URL", () => {
+  it("EXTENSION_ID가 없으면 어떤 확장도 허용하지 않는다", () => {
+    const allowed = buildAllowedOrigins({ NODE_ENV: "production" });
+    expect(isAllowedOrigin(VIEWLENS_ORIGIN, allowed)).toBe(false);
+    expect(isAllowedOrigin("chrome-extension://", allowed)).toBe(false);
+  });
+
+  it.each([
+    "https://api.example.com/",
+    "https://api.example.com/api",
+    "https://API.example.com",
+  ])("SERVER_URL이 %s여도 출처만 비교한다", (SERVER_URL) => {
+    const allowed = buildAllowedOrigins({ NODE_ENV: "production", SERVER_URL });
+    expect(isAllowedOrigin("https://api.example.com", allowed)).toBe(true);
+  });
+
+  it.each([undefined, "", "not a url"])(
+    "SERVER_URL이 %j이면 무시하고 다른 출처를 허용하지 않는다",
+    (SERVER_URL) => {
+      const allowed = buildAllowedOrigins({
+        NODE_ENV: "production",
+        SERVER_URL,
+      });
+      expect(allowed).toHaveLength(1);
+      expect(isAllowedOrigin("null", allowed)).toBe(false);
+    },
+  );
 });
 
 describe("buildAllowedOrigins — DEV_EXTENSION_ID", () => {
@@ -90,7 +125,7 @@ describe("createCorsPolicy — HTTP 응답 헤더", () => {
   // createCorsPolicy만 붙인 최소 앱. 실제 앱의 CORS 배선은 create-app.test.js가 검증한다
   function buildApp() {
     const app = express();
-    app.use(createCorsPolicy({ NODE_ENV: "production" }));
+    app.use(createCorsPolicy(PROD_ENV));
     app.post("/api/video-events", (_req, res) => res.status(201).json({}));
     return app;
   }
