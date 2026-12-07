@@ -65,20 +65,24 @@ function nullMap(ids) {
 }
 
 /**
- * ISO 8601 duration 문자열(PT 형식)을 초 단위로 변환한다.
- * YouTube 영상 길이는 년/월/일 단위가 없어(PnYnMnD 없이 항상 PT로 시작) 시/분/초만
- * 처리한다. 형식이 예상과 다르면(라이브 방송 등 예외) null을 반환한다.
- * @param {string} duration - ISO 8601 duration 문자열 (예: "PT1H2M3S")
- * @returns {number|null} 총 초, 파싱 실패 시 null
+ * YouTube 영상 길이(ISO 8601 duration)를 초 단위로 변환한다.
+ * 보통 PT#H#M#S이고, 하루가 넘으면 P#DT#H#M#S, 라이브·예정 영상은 P0D다.
+ * 0초는 길이를 모르는 값으로 보고 null을 반환한다.
+ * @param {string} duration - ISO 8601 duration 문자열 (예: "PT1H2M3S", "P1DT2H")
+ * @returns {number|null} 총 초, 형식이 다르거나 0초면 null
  */
 function parseIso8601Duration(duration) {
-  const match = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(duration ?? "");
-  if (!match) return null;
-  const [, hours, minutes, seconds] = match;
-  if (!hours && !minutes && !seconds) return null;
-  return (
-    Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds ?? 0)
+  const match = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(
+    duration ?? "",
   );
+  if (!match) return null;
+  const [, days, hours, minutes, seconds] = match;
+  const total =
+    Number(days ?? 0) * 86400 +
+    Number(hours ?? 0) * 3600 +
+    Number(minutes ?? 0) * 60 +
+    Number(seconds ?? 0);
+  return total > 0 ? total : null;
 }
 
 /**
