@@ -96,7 +96,7 @@ function execSchema() {
       httpStatus           INTEGER,  -- failureReason='http_error'일 때만 (429 쿼터 vs 5xx 장애 구분)
       timedOut             INTEGER,  -- 타임아웃으로 실패한 경우 1
       -- 시간 가중(Time-weighted) 다양성 지표 — 클릭만 하고 이탈한 영상(노이즈)을 걸러낸 뒤
-      -- 실제 시청 시간으로 가중한다. 2차 가설의 주 지표이고, 위 entropy(영상 개수 기준)는 보조 지표다.
+      -- 실제 시청 시간으로 가중한다. 화면·리뷰용 저장값이고, 분석은 영상 기록·메타데이터로 다시 계산한다.
       weightedEntropy              REAL,     -- 시간 가중 entropy. 가중 데이터가 전혀 없으면 NULL
       weightedCategoryDistribution TEXT,     -- 시간 가중 카테고리 분포 JSON. 위와 동일 조건에서 NULL
       -- isValidWatch() 필터를 통과한(클릭성 이탈로 판정되지 않은) 영상 수 — entropy/weightedEntropy
@@ -193,8 +193,8 @@ function execSchema() {
     -- 최초 CREATE TABLE(위)에서 이미 FK 없이 만들어진 기존 컬럼이라, addColumn() 패턴으로는
     -- 여기에 FK를 소급 적용할 수 없다(SQLite는 테이블 재생성 없이 기존 컬럼에 제약을 추가하는
     -- 방법을 제공하지 않는다). video_events.sessionId에 FK를 걸지 않기로 한 선례와 같은 이유로,
-    -- 이 참조는 애플리케이션 코드에서 삽입 순서(video_metadata 확인·삽입 -> video_events 삽입)만
-    -- 보장하는 느슨한 참조로 둔다.
+    -- 이 참조는 느슨한 참조로 둔다. 영상 기록이 먼저 들어오고 메타데이터 행은 세션 저장 때와
+    -- 매일 다시 채우기 배치가 만들므로, 행이 없는 영상 기록이 있을 수 있다.
     --
     -- 반면 channel_metadata/video_metadata는 이번에 함께 신설되는 테이블이라 소급 적용 제약이
     -- 없으므로, video_metadata.channelId -> channel_metadata.channelId는 실제 FK로 강제한다.
@@ -215,9 +215,10 @@ function execSchema() {
       videoId         TEXT PRIMARY KEY,
       categoryId      TEXT,
       title           TEXT,
-      -- 영상 총 길이(초). 쇼츠(<=60초) 여부 이진 판별 용도로만 사용
+      -- 영상 총 길이(초). 유효 시청 판정(30초 미만이면 길이의 25%)과 시청 시간 상한에 쓴다.
+      -- 0초(라이브·예정 영상)와 모르는 값은 NULL
       durationSeconds INTEGER,
-      -- 최초 수집 시점 스냅샷(시계열 갱신 없음) — "시청 당시 노출된 맥락"이 분석 대상이므로 고정.
+      -- 처음 받은 값을 고정한다(시청 당시 맥락). 값이 모두 빈 행을 나중에 채우면 채운 날의 값이다.
       viewCount       INTEGER,
       channelId       TEXT,
       -- 원문 보관 전용 — 장르별 가치 편차가 커 실시간 기능(LLM 프롬프트 등)에는 미반영
@@ -264,7 +265,7 @@ function execSchema() {
       categoryDistribution TEXT,              -- JSON 문자열 (sessions와 동일 포맷)
       entropy              REAL,
       -- 기간(주차) 단위 시간 가중 지표 — sessions.weightedEntropy와 동일한 계산(오클릭 필터 + 시청시간 가중)을 기간 전체 video_events에 대해 수행한다.
-      -- 2차 가설("추천 소비 내 다양성의 주 단위 추세")의 주 지표이고, 위 entropy(영상 개수 기준)는 보조 지표다.
+      -- 리뷰 생성 때 저장한 값이고, 분석은 영상 기록·메타데이터로 다시 계산한다.
       weightedEntropy              REAL,      -- 가중 데이터가 전혀 없으면 NULL(sessions와 동일 규칙)
       weightedCategoryDistribution TEXT,      -- 위와 동일 조건에서 NULL
       validVideoCount              INTEGER,   -- isValidWatch 통과 영상 수(기간 전체) — 소표본 왜곡 판별용

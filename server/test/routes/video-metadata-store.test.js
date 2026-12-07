@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import Database from "better-sqlite3-multiple-ciphers";
 import {
   ensureVideoMetadata,
+  fetchAndStoreVideoMetadata,
   findMissingVideoIds,
   findMissingChannelIds,
   upsertChannelMetadata,
@@ -93,6 +94,77 @@ describe("upsertChannelMetadata / upsertVideoMetadata", () => {
       .prepare("SELECT categoryId, title FROM video_metadata WHERE videoId = ?")
       .get("v1");
     expect(row).toEqual({ categoryId: "10", title: "원본" });
+  });
+
+  it("길이만 빈 행에 다시 저장하면 길이만 채우고, 제목·조회수는 처음 값을 유지한다", () => {
+    upsertVideoMetadata(db, "v1", {
+      categoryId: "20",
+      title: "라이브",
+      viewCount: 10,
+    });
+    upsertVideoMetadata(db, "v1", {
+      categoryId: "20",
+      title: "라이브 다시보기",
+      durationSeconds: 7200,
+      viewCount: 999,
+    });
+
+    const row = db
+      .prepare(
+        "SELECT title, durationSeconds, viewCount FROM video_metadata WHERE videoId = ?",
+      )
+      .get("v1");
+    expect(row).toEqual({
+      title: "라이브",
+      durationSeconds: 7200,
+      viewCount: 10,
+    });
+  });
+
+  it("값이 모두 빈 행은 받은 값으로 채운다", () => {
+    upsertChannelMetadata(db, "chan1", { channelTitle: "채널1" });
+    upsertVideoMetadata(db, "v1", null);
+    upsertVideoMetadata(db, "v1", {
+      categoryId: "10",
+      title: "다시 공개된 영상",
+      durationSeconds: 300,
+      viewCount: 5,
+      channelId: "chan1",
+      description: "설명",
+    });
+
+    const row = db
+      .prepare("SELECT * FROM video_metadata WHERE videoId = ?")
+      .get("v1");
+    expect(row).toEqual({
+      videoId: "v1",
+      categoryId: "10",
+      title: "다시 공개된 영상",
+      durationSeconds: 300,
+      viewCount: 5,
+      channelId: "chan1",
+      description: "설명",
+    });
+  });
+
+  it("다시 확인해도 없음(null)으로 저장하면 기존 값을 지우지 않는다", () => {
+    upsertVideoMetadata(db, "v1", {
+      categoryId: "10",
+      title: "원본",
+      durationSeconds: 300,
+    });
+    upsertVideoMetadata(db, "v1", null);
+
+    const row = db
+      .prepare(
+        "SELECT categoryId, title, durationSeconds FROM video_metadata WHERE videoId = ?",
+      )
+      .get("v1");
+    expect(row).toEqual({
+      categoryId: "10",
+      title: "원본",
+      durationSeconds: 300,
+    });
   });
 
   it("빈 채널 행은 나중에 받은 값으로 채우고, 값이 있는 채널 행은 덮어쓰지 않는다", () => {
@@ -314,6 +386,114 @@ describe("ensureVideoMetadata", () => {
   });
 });
 
+describe("fetchAndStoreVideoMetadata", () => {
+  let db;
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    db = createTestDb();
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it("행이 있어도 넘긴 영상은 다시 조회해 빈 칸을 채우고, 응답받은 영상 수를 돌려준다", async () => {
+    upsertChannelMetadata(db, "chan1", { channelTitle: "채널1" });
+    upsertVideoMetadata(db, "live1", {
+      categoryId: "20",
+      title: "라이브",
+      channelId: "chan1",
+    });
+    global.fetch = vi.fn((url) => {
+      if (new URL(url).pathname.endsWith("/channels")) {
+        throw new Error("channels.list가 호출되면 안 된다");
+      }
+      return Promise.resolve(
+        jsonResponse({
+          items: [
+            {
+              id: "live1",
+              snippet: {
+                categoryId: "20",
+                title: "라이브 다시보기",
+                channelId: "chan1",
+              },
+              contentDetails: { duration: "PT2H" },
+            },
+          ],
+        }),
+      );
+    });
+
+    const result = await fetchAndStoreVideoMetadata(db, ["live1"], "test-key");
+
+    expect(result).toEqual({ fetched: 1 });
+    const row = db
+      .prepare(
+        "SELECT title, durationSeconds FROM video_metadata WHERE videoId = ?",
+      )
+      .get("live1");
+    expect(row).toEqual({ title: "라이브", durationSeconds: 7200 });
+  });
+
+  it("값이 모두 빈 행이 새 채널을 가리키게 되면 채널을 먼저 넣고 영상 행을 채운다", async () => {
+    upsertVideoMetadata(db, "v1", null);
+    global.fetch = vi.fn((url) => {
+      if (new URL(url).pathname.endsWith("/videos")) {
+        return Promise.resolve(
+          jsonResponse({
+            items: [
+              {
+                id: "v1",
+                snippet: { categoryId: "10", channelId: "chan1" },
+                contentDetails: { duration: "PT5M" },
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({ items: [{ id: "chan1", snippet: { title: "채널1" } }] }),
+      );
+    });
+
+    await fetchAndStoreVideoMetadata(db, ["v1"], "test-key");
+
+    const channelRow = db
+      .prepare("SELECT channelTitle FROM channel_metadata WHERE channelId = ?")
+      .get("chan1");
+    expect(channelRow).toEqual({ channelTitle: "채널1" });
+    const videoRow = db
+      .prepare(
+        "SELECT categoryId, durationSeconds, channelId FROM video_metadata WHERE videoId = ?",
+      )
+      .get("v1");
+    expect(videoRow).toEqual({
+      categoryId: "10",
+      durationSeconds: 300,
+      channelId: "chan1",
+    });
+  });
+
+  it("영상 조회가 모두 실패하면 응답받은 영상 수 0을 돌려주고 행을 바꾸지 않는다", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    upsertVideoMetadata(db, "v1", { categoryId: "10" });
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 403 });
+
+    const result = await fetchAndStoreVideoMetadata(db, ["v1"], "test-key");
+
+    expect(result).toEqual({ fetched: 0 });
+    const row = db
+      .prepare(
+        "SELECT categoryId, durationSeconds FROM video_metadata WHERE videoId = ?",
+      )
+      .get("v1");
+    expect(row).toEqual({ categoryId: "10", durationSeconds: null });
+  });
+});
+
 // 채널 실패 기억과 YouTube 쉬기 상태가 모듈에 남아, 테스트마다 두 모듈을 새로 불러 처음 상태에서 시작한다
 describe("채널 조회가 계속 실패할 때", () => {
   const nodeRequire = createRequire(import.meta.url);
@@ -403,6 +583,19 @@ describe("채널 조회가 계속 실패할 때", () => {
 
     vi.setSystemTime(START + GIVE_UP_MS);
     await ensure(["v1"]);
+    expect(videoRow("v1")).toEqual({ categoryId: "10", channelId: "ch1" });
+    expect(channelRow("ch1")).toEqual({ channelTitle: null });
+  });
+
+  it("유예를 0으로 넘기면 채널 조회가 처음 실패해도 바로 빈 채널 행을 두고 영상을 저장한다", async () => {
+    const result = await store.fetchAndStoreVideoMetadata(
+      db,
+      ["v1"],
+      "test-key",
+      { channelGiveUpMs: 0 },
+    );
+
+    expect(result).toEqual({ fetched: 1 });
     expect(videoRow("v1")).toEqual({ categoryId: "10", channelId: "ch1" });
     expect(channelRow("ch1")).toEqual({ channelTitle: null });
   });

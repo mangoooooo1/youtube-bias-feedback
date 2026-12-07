@@ -20,6 +20,24 @@ describe("parseIso8601Duration", () => {
     expect(parseIso8601Duration("P0D")).toBeNull();
     expect(parseIso8601Duration(undefined)).toBeNull();
   });
+
+  it("하루가 넘는 영상은 일 단위(P#DT#H#M#S)까지 더해 변환한다", () => {
+    // 끝난 24시간 라이브의 실제 응답
+    expect(parseIso8601Duration("P1407DT10H11M52S")).toBe(121601512);
+    expect(parseIso8601Duration("P1DT2H")).toBe(93600);
+    expect(parseIso8601Duration("P1D")).toBe(86400);
+  });
+
+  it("길이가 0이면(라이브·예정 영상의 P0D 등) 모르는 값으로 보고 null을 반환한다", () => {
+    expect(parseIso8601Duration("P0D")).toBeNull();
+    expect(parseIso8601Duration("PT0S")).toBeNull();
+    expect(parseIso8601Duration("P")).toBeNull();
+    expect(parseIso8601Duration("PT")).toBeNull();
+  });
+
+  it("YouTube가 쓰지 않는 주 단위는 null을 반환한다", () => {
+    expect(parseIso8601Duration("P1W")).toBeNull();
+  });
 });
 
 describe("normalizeTopicCategories", () => {

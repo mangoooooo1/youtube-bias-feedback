@@ -39,6 +39,7 @@ jobs:
           node --check server/monitoring/research-pipeline-monitor.js
           bash -n server/scripts/period-reviews-checked.sh
           bash -n server/scripts/today-reviews-checked.sh
+          bash -n server/scripts/refill-video-metadata-checked.sh
           bash -n server/scripts/backup-checked.sh
 
       - name: Validate extension manifest

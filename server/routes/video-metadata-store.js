@@ -84,21 +84,22 @@ function findEmptyChannelIds(db, channelIds) {
 }
 
 /**
- * 조회에 실패한 새 채널의 첫 실패 시각을 기억하고, CHANNEL_GIVE_UP_MS가 지났으면 빈 행으로 둔다.
+ * 조회에 실패한 새 채널의 첫 실패 시각을 기억하고, giveUpMs가 지났으면 빈 행으로 둔다.
  * 빈 행이 생기면 그 채널을 참조하는 영상을 저장할 수 있다(분야는 영상 조회로 이미 받았다).
  * @param {import("better-sqlite3").Database} db - DB 커넥션
  * @param {string[]} failedChannelIds - 이번 조회에서 결과를 못 받은 channelId 목록
+ * @param {number} giveUpMs - 첫 실패 뒤 빈 행으로 두기까지 기다릴 시간(ms). 0이면 바로 둔다
  * @returns {void}
  */
-function giveUpLongFailedChannels(db, failedChannelIds) {
+function giveUpLongFailedChannels(db, failedChannelIds, giveUpMs) {
   const now = Date.now();
   for (const channelId of failedChannelIds) {
-    const firstFailedAt = channelFirstFailedAt.get(channelId);
-    if (firstFailedAt === undefined) {
-      channelFirstFailedAt.set(channelId, now);
-    } else if (now - firstFailedAt >= CHANNEL_GIVE_UP_MS) {
+    const firstFailedAt = channelFirstFailedAt.get(channelId) ?? now;
+    if (now - firstFailedAt >= giveUpMs) {
       upsertChannelMetadata(db, channelId, null);
       channelFirstFailedAt.delete(channelId);
+    } else {
+      channelFirstFailedAt.set(channelId, firstFailedAt);
     }
   }
 }
@@ -139,7 +140,8 @@ function upsertChannelMetadata(db, channelId, data) {
 /**
  * 영상 메타데이터를 video_metadata에 upsert한다.
  * data가 null이면(영상이 삭제됐거나 API 응답에 없음이 확인된 경우) videoId만 있는 빈
- * 행을 남겨 다음 시청 때 재조회하지 않게 한다.
+ * 행을 남겨 세션 저장 때 다시 조회하지 않게 한다.
+ * 이미 행이 있으면 빈 칸만 받은 값으로 채우고, 값이 있는 칸은 처음 받은 값을 유지한다.
  * @param {import("better-sqlite3").Database} db - DB 커넥션
  * @param {string} videoId - upsert할 videoId
  * @param {{categoryId?: number, title?: string, durationSeconds?: number, viewCount?: number, channelId?: string, description?: string}|null} data - fetchVideoMetadata 결과 값
@@ -151,7 +153,13 @@ function upsertVideoMetadata(db, videoId, data) {
       (videoId, categoryId, title, durationSeconds, viewCount, channelId, description)
      VALUES
       (@videoId, @categoryId, @title, @durationSeconds, @viewCount, @channelId, @description)
-     ON CONFLICT(videoId) DO NOTHING`,
+     ON CONFLICT(videoId) DO UPDATE SET
+       categoryId = COALESCE(video_metadata.categoryId, excluded.categoryId),
+       title = COALESCE(video_metadata.title, excluded.title),
+       durationSeconds = COALESCE(video_metadata.durationSeconds, excluded.durationSeconds),
+       viewCount = COALESCE(video_metadata.viewCount, excluded.viewCount),
+       channelId = COALESCE(video_metadata.channelId, excluded.channelId),
+       description = COALESCE(video_metadata.description, excluded.description)`,
   ).run({
     videoId,
     categoryId: data?.categoryId ?? null,
@@ -164,25 +172,28 @@ function upsertVideoMetadata(db, videoId, data) {
 }
 
 /**
- * videoIds 중 video_metadata에 없는 것만 골라 YouTube API로 채운다.
+ * 넘긴 videoIds를 YouTube API로 조회해 저장한다. 행이 이미 있으면 빈 칸만 채운다.
  * channel_metadata -> video_metadata 순서(FK 방향)를 지키고, 채널 확보에 실패한
- * videoId는 이번엔 건너뛴다(채널이 CHANNEL_GIVE_UP_MS 넘게 실패하면 빈 채널 행을 두고 저장).
+ * videoId는 이번엔 건너뛴다(채널이 유예 시간 넘게 실패하면 빈 채널 행을 두고 저장).
  * 빈 채널 행을 참조하는 영상은 바로 저장하고, 그 채널은 따로 다시 물어 받으면 채운다.
- * apiKey가 없으면 아무 것도 하지 않는다.
  * @param {import("better-sqlite3").Database} db - DB 커넥션
- * @param {string[]} videoIds - 캐시를 채울 videoId 목록
- * @param {string|undefined} apiKey - YouTube Data API 키
- * @returns {Promise<void>}
+ * @param {string[]} videoIds - 조회할 videoId 목록 (중복 가능)
+ * @param {string} apiKey - YouTube Data API 키
+ * @param {{channelGiveUpMs?: number}} [options] - channelGiveUpMs: 새 채널 조회가 실패했을 때
+ *   빈 행으로 두기까지 기다릴 시간(ms). 기본 CHANNEL_GIVE_UP_MS
+ * @returns {Promise<{fetched: number}>} 응답을 받은 영상 수(없음으로 확인된 영상 포함). 조회가 모두 실패하면 0
  */
-async function ensureVideoMetadata(db, videoIds, apiKey) {
-  if (!apiKey) return;
+async function fetchAndStoreVideoMetadata(
+  db,
+  videoIds,
+  apiKey,
+  { channelGiveUpMs = CHANNEL_GIVE_UP_MS } = {},
+) {
+  if (videoIds.length === 0) return { fetched: 0 };
 
-  const missingVideoIds = findMissingVideoIds(db, videoIds);
-  if (missingVideoIds.length === 0) return;
-
-  const videoData = await fetchVideoMetadata(missingVideoIds, apiKey);
+  const videoData = await fetchVideoMetadata(videoIds, apiKey);
   // 청크 전체 호출이 실패한 videoId는 videoData에 키 자체가 없다(fetchVideoMetadata
-  // 계약) — 이번엔 캐싱하지 않고 다음 시청 시 다시 시도한다.
+  // 계약) — 이번엔 저장하지 않고 다음에 다시 시도한다.
   const fetchedVideoIds = Object.keys(videoData);
 
   const referencedChannelIds = fetchedVideoIds
@@ -201,6 +212,7 @@ async function ensureVideoMetadata(db, videoIds, apiKey) {
     giveUpLongFailedChannels(
       db,
       missingChannelIds.filter((id) => !(id in channelData)),
+      channelGiveUpMs,
     );
   }
 
@@ -224,6 +236,25 @@ async function ensureVideoMetadata(db, videoIds, apiKey) {
       upsertChannelMetadata(db, channelId, data);
     }
   }
+
+  return { fetched: fetchedVideoIds.length };
+}
+
+/**
+ * videoIds 중 video_metadata에 없는 것만 골라 YouTube API로 채운다(세션 저장 경로).
+ * apiKey가 없으면 아무 것도 하지 않는다.
+ * @param {import("better-sqlite3").Database} db - DB 커넥션
+ * @param {string[]} videoIds - 캐시를 채울 videoId 목록
+ * @param {string|undefined} apiKey - YouTube Data API 키
+ * @returns {Promise<void>}
+ */
+async function ensureVideoMetadata(db, videoIds, apiKey) {
+  if (!apiKey) return;
+  await fetchAndStoreVideoMetadata(
+    db,
+    findMissingVideoIds(db, videoIds),
+    apiKey,
+  );
 }
 
 /**
@@ -275,6 +306,7 @@ const PREFERRED_TITLE_SQL = "COALESCE(NULLIF(TRIM(m.title), ''), e.title)";
 module.exports = {
   PREFERRED_TITLE_SQL,
   ensureVideoMetadata,
+  fetchAndStoreVideoMetadata,
   getCategoryIdsForVideos,
   getDurationsForVideos,
   findMissingVideoIds,
