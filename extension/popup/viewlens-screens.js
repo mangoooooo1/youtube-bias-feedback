@@ -590,7 +590,7 @@ function screenFeedback(currentWeek, selWeek, periodView, focus = null) {
     <div style="display:flex;flex-direction:column;gap:10px">
       ${_titleBlock(title)}
       <div style="font-size:var(--vl-fs-2);line-height:1.4;white-space:nowrap">
-        <span style="font-weight:600;color:var(--vl-ink-2)">${range}</span>${timeDist.length > 0 ? `<span style="font-weight:500;color:var(--vl-ink-3)"> · 카테고리 ${timeDist.length}개 · 영상 ${period.confirmedCount ?? 0}개</span>` : ""}
+        <span style="font-weight:600;color:var(--vl-ink-2)">${range}</span>${timeDist.length > 0 ? `<span style="font-weight:400;color:var(--vl-ink-3)"> · 카테고리 ${timeDist.length}개 · 영상 ${period.confirmedCount ?? 0}개</span>` : ""}
       </div>
     </div>
 
