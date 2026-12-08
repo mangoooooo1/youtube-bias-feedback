@@ -311,7 +311,7 @@ function _titleBlock(title, aside = "") {
       )
       .join("");
   const main = `<div style="flex:1;min-width:0;font-size:var(--vl-fs-5);font-weight:500;line-height:1.4;color:var(--vl-ink);text-wrap:pretty;word-break:keep-all">${pieces(title.title)}</div>`;
-  return `<div style="display:flex;flex-direction:column;gap:4px">
+  return `<div style="display:flex;flex-direction:column;gap:0px">
       ${aside ? `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px">${main}${aside}</div>` : main}
       ${title.sub ? `<div style="font-size:var(--vl-fs-3);line-height:1.4;color:var(--vl-ink-2);text-wrap:pretty;word-break:keep-all">${pieces(title.sub)}</div>` : ""}
     </div>`;
@@ -411,7 +411,7 @@ function screenToday() {
   const statusRow = isCollecting ? collectingRow : scrollNudgeRow;
 
   return `<div style="display:flex;flex-direction:column">
-    <div style="padding:12px 16px 22px;display:flex;flex-direction:column;gap:14px">
+    <div style="padding:12px 16px 22px;display:flex;flex-direction:column;gap:10px">
     <div style="display:flex;align-items:center;justify-content:space-between">
       ${_dateNavButton({ id: "vl-date-prev", dir: "left" })}
       <div style="text-align:center">
@@ -422,7 +422,7 @@ function screenToday() {
     ${
       statusRow
         ? `${_titleBlock(view.title)}
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
       <div>${statusRow}</div>
       ${countBlock}
     </div>`
@@ -580,14 +580,14 @@ function screenFeedback(currentWeek, selWeek, periodView, focus = null) {
         });
       })()}`;
 
-  return `<div style="padding:16px 16px 22px;display:flex;flex-direction:column;gap:14px">
+  return `<div style="padding:16px 16px 22px;display:flex;flex-direction:column;gap:10px">
     <!-- 버튼 라벨이 가운데 정렬이라 박스 왼쪽 끝보다 더 오른쪽에서 시작한다(실측
     약 13.6px) — 아래 제목과 맞추려고 줄 전체를 그만큼 왼쪽으로 당긴다. -->
     <!-- 세로 스크롤바가 생겨 폭이 줄어도 탭이 줄어들어 한 줄에 다 보인다 -->
     <div style="display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px;margin-left:-14px" id="vl-week-btns">${weekBtns}</div>
 
     <!-- 날짜 범위·카테고리 수는 제목 아래 한 줄의 보조 정보로 둔다 -->
-    <div style="display:flex;flex-direction:column;gap:6px">
+    <div style="display:flex;flex-direction:column;gap:10px">
       ${_titleBlock(title)}
       <div style="font-size:var(--vl-fs-2);line-height:1.4;white-space:nowrap">
         <span style="font-weight:600;color:var(--vl-ink-2)">${range}</span>${timeDist.length > 0 ? `<span style="font-weight:500;color:var(--vl-ink-3)"> · 카테고리 ${timeDist.length}개 · 영상 ${period.confirmedCount ?? 0}개</span>` : ""}
