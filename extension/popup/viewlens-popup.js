@@ -1202,7 +1202,7 @@ async function boot() {
 
   const realToday = buildDataForDate(sessions, new Date());
   realToday.collectingCount = collectingCount;
-  realToday.collectingTimer = _computeTimerText(stored.lastWatchedAt);
+  realToday.collectingTimer = collectingDetail(stored.lastWatchedAt);
   VL.today = realToday;
 
   // 그룹 설정(EXP)만이 아니라 베이스라인 기간(BASELINE_DAYS) 여부도 함께 봐야
@@ -1570,7 +1570,7 @@ async function boot() {
       VL._allSessions = updatedSessions;
       const freshToday = buildDataForDate(updatedSessions, new Date());
       freshToday.collectingCount = localCurrentSession?.videoCount ?? 0;
-      freshToday.collectingTimer = _computeTimerText(localLastWatchedAt);
+      freshToday.collectingTimer = collectingDetail(localLastWatchedAt);
       // 확인(블러) 상태는 여기서 다시 계산하지 않는다 — VL._todayCumulative(아래 분기)가
       // 유일한 소스다. sessions 변경은 도넛·영상목록 등 리뷰와 무관한 필드 갱신용.
       VL.today = freshToday;
@@ -1676,7 +1676,7 @@ async function boot() {
     }
 
     const count = localCurrentSession?.videoCount ?? 0;
-    const timerText = _computeTimerText(localLastWatchedAt);
+    const timerText = collectingDetail(localLastWatchedAt);
     const isNowCollecting = count > 0 || !!timerText;
 
     if (isNowCollecting !== prevIsCollecting) {
@@ -1694,22 +1694,10 @@ async function boot() {
     const timerEl = document.getElementById("vl-collecting-timer");
     if (!countEl || !timerEl) return;
 
-    countEl.textContent = count > 0 ? `영상 ${count}개 수집 중` : "분석 중...";
+    countEl.textContent = collectingTitle(count, localLastWatchedAt);
     timerEl.textContent =
       timerText || (localLastWatchedAt ? "피드백 생성 중..." : "");
   }, 1000);
-}
-
-const COLLECTING_TIMEOUT_MS = 10 * 60 * 1000;
-
-function _computeTimerText(lastWatchedAt) {
-  if (!lastWatchedAt) return "";
-  const elapsed = Date.now() - new Date(lastWatchedAt).getTime();
-  const remaining = Math.max(0, COLLECTING_TIMEOUT_MS - elapsed);
-  if (remaining <= 0) return "";
-  const mins = Math.floor(remaining / 60000);
-  const secs = Math.floor((remaining % 60000) / 1000);
-  return `피드백까지 ${mins}분 ${String(secs).padStart(2, "0")}초`;
 }
 
 /**

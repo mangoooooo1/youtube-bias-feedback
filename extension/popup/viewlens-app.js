@@ -30,18 +30,6 @@ function _periodViewFor(periodIndex) {
   };
 }
 
-function _collectingTimerText() {
-  const lastWatchedAt = VL._lastWatchedAt;
-  if (!lastWatchedAt) return "";
-  const TIMEOUT_MS = 10 * 60 * 1000;
-  const elapsed = Date.now() - new Date(lastWatchedAt).getTime();
-  const remaining = Math.max(0, TIMEOUT_MS - elapsed);
-  if (remaining <= 0) return "";
-  const mins = Math.floor(remaining / 60000);
-  const secs = Math.floor((remaining % 60000) / 1000);
-  return `피드백까지 ${mins}분 ${String(secs).padStart(2, "0")}초`;
-}
-
 // 홈 숫자용 서버 날짜별 유효 영상 수(자격이 없는 참여자만 받음). 실험군 화면과 같은 기준이다.
 // 오늘 받은 값만 쓴다(지난날 저장본엔 오늘 칸이 없다). 받기에 실패했거나 없으면 null — 로컬 기록으로 센다
 function _serverDayCounts() {
@@ -401,7 +389,7 @@ class ViewLensPopup {
       const isToday = dateStr(this._selectedDate) === dateStr(new Date());
       d.isLatestDate = dateStr(this._selectedDate) === dateStr(latestDate);
       d.collectingCount = isToday ? (VL._collectingCount ?? 0) : 0;
-      d.collectingTimer = isToday ? _collectingTimerText() : "";
+      d.collectingTimer = isToday ? collectingDetail(VL._lastWatchedAt) : "";
       const dateKey = dateStr(this._selectedDate);
       d.dateKey = dateKey;
       d.view = _dayViewForDate(dateKey);

@@ -232,17 +232,20 @@ function buildClosedSession(
 }
 
 /**
- * 세션 종료 시각 = 그 세션 마지막 영상 기록 + SESSION_TIMEOUT_MS. 지금보다 늦지 않고 시작보다 이르지 않다.
+ * 세션 종료 시각 = 그 세션 마지막 시청 + SESSION_TIMEOUT_MS. 지금보다 늦지 않고 시작보다 이르지 않다.
+ * 마지막 시청은 마지막 영상 기록이고, 현재 세션이면 재생 중 체크포인트가 남긴 마지막 시청 시각도 본다.
  * 닫는 순간을 쓰면 브라우저가 꺼져 알람이 늦게 돈 세션이 다시 연 날짜로 기록된다.
  * @param {object[]} videos - 그 세션의 영상 기록
  * @param {string|undefined} startTime
  * @param {number} nowMs
+ * @param {number} [lastWatchedMs] - 현재 세션일 때만 넘기는 마지막 시청 시각
  * @returns {string} ISO 시각
  */
-function sessionEndTime(videos, startTime, nowMs) {
+function sessionEndTime(videos, startTime, nowMs, lastWatchedMs) {
   const times = videos
     .map((v) => Date.parse(v.watchedAt))
     .filter(Number.isFinite);
+  if (Number.isFinite(lastWatchedMs)) times.push(lastWatchedMs);
   if (times.length === 0) return new Date(nowMs).toISOString();
   let endMs = Math.min(nowMs, Math.max(...times) + SESSION_TIMEOUT_MS);
   const startMs = Date.parse(startTime);
@@ -294,7 +297,7 @@ export function sessionWatchCount(videos) {
  * 이미 sessions[]에 있는 세션에 영상을 합친다. 시작 시각과 분석 결과 필드는 그대로 둔다.
  * 아직 보내지 않은 세션은 재시도 큐가 찾도록 전송 대기로 둔다.
  */
-function mergeIntoSession(session, videos, nowMs) {
+function mergeIntoSession(session, videos, nowMs, lastWatchedMs) {
   const existing = session.videos ?? [];
   const merged = mergeVideos(existing, videos);
   // eventId가 없는 옛 기록은 구분할 수 없어 예전처럼 다시 판정한다
@@ -305,7 +308,7 @@ function mergeIntoSession(session, videos, nowMs) {
       session.sessionId,
       merged,
       session.startTime,
-      sessionEndTime(merged, session.startTime, nowMs),
+      sessionEndTime(merged, session.startTime, nowMs, lastWatchedMs),
       keptEventIds,
     ),
     syncedToServer: session.syncedToServer ?? false,
@@ -373,6 +376,9 @@ async function _endSession({ minIdleMs } = {}) {
   const lastWatchedMs = Date.parse(all.lastWatchedAt);
   if (minIdleMs != null && nowMs - lastWatchedMs < minIdleMs) return [];
 
+  // 마지막 시청 시각은 현재 세션의 것이다. 함께 닫히는 지난 세션은 자기 영상 기록으로만 정한다
+  const lastWatchedOf = (sessionId) =>
+    sessionId === currentSession?.sessionId ? lastWatchedMs : undefined;
   const bySession = groupVideosBySession(videoEntries);
   const updatedSessions = [...(sessions ?? [])];
   for (const [sessionId, videos] of bySession) {
@@ -382,6 +388,7 @@ async function _endSession({ minIdleMs } = {}) {
         updatedSessions[index],
         videos,
         nowMs,
+        lastWatchedOf(sessionId),
       );
       continue;
     }
@@ -394,7 +401,7 @@ async function _endSession({ minIdleMs } = {}) {
         sessionId,
         videos,
         startTime,
-        sessionEndTime(videos, startTime, nowMs),
+        sessionEndTime(videos, startTime, nowMs, lastWatchedOf(sessionId)),
       ),
       syncedToServer: false,
     });
@@ -429,7 +436,14 @@ async function _endSession({ minIdleMs } = {}) {
   const lateBySession = groupVideosBySession(lateEntries);
   const mergedSessions = updatedSessions.map((session) => {
     const lateVideos = lateBySession.get(session.sessionId);
-    return lateVideos ? mergeIntoSession(session, lateVideos, nowMs) : session;
+    return lateVideos
+      ? mergeIntoSession(
+          session,
+          lateVideos,
+          nowMs,
+          lastWatchedOf(session.sessionId),
+        )
+      : session;
   });
 
   await chrome.storage.local.set({ sessions: mergedSessions });

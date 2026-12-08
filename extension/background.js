@@ -576,7 +576,7 @@ async function checkSessionTimeout() {
 let sessionClosesInFlight = 0;
 
 /**
- * 세션은 영상을 재생하는 중에도 닫혀, 그 영상의 시청 시간이 서버에 아직 없다.
+ * 영상에 머문 채 세션이 닫히면(멈춰 둠, 숨은 탭 3시간 초과) 그 영상의 시청 시간은 떠날 때만 보내 서버에 아직 없다.
  * 체크포인트 값을 세션 POST보다 먼저 보내 오늘 리뷰에 그 영상이 들어가게 한다.
  * @param {object} session - 방금 닫은 세션
  * @returns {Promise<object>} 보낸 값이 반영된 세션(하나도 못 보냈으면 그대로)
