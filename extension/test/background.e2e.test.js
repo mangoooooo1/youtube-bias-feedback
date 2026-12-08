@@ -2366,6 +2366,25 @@ describe("알람 핸들러 — 재생 중인 영상은 끝까지 본 뒤 10분�
     await vi.waitFor(() => expect(sessionPosts).toHaveLength(1));
     expect(sessionPosts[0].endTime).toBe(iso(at(10)));
   });
+
+  it("content가 세션 종료 검사를 맡기면 알람을 기다리지 않고 같은 기준(마지막 시청 뒤 10분)으로 닫는다", async () => {
+    const { sessionPosts, playedUntil } = await start();
+    const onMessage =
+      global.chrome.runtime.onMessage.addListener.mock.calls[0][0];
+    const askAt = async (ms) => {
+      vi.setSystemTime(ms);
+      onMessage({ type: "check-session-timeout" }, { tab: { id: 7 } }, vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    await playedUntil(at(2));
+    await askAt(at(12) - 1);
+    expect(sessionPosts).toEqual([]);
+
+    await askAt(at(12));
+    await vi.waitFor(() => expect(sessionPosts).toHaveLength(1));
+    expect(sessionPosts[0].endTime).toBe(iso(at(12)));
+  });
 });
 
 describe("재시도 큐 fail-fast — 큐 전체에 공통된 실패면 한 틱에 1건만 보낸다", () => {

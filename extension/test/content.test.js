@@ -1757,7 +1757,7 @@ describe("content.js 재생 중에는 세션을 닫지 않는다 — 체크포�
     expect(await section.nextCheckpoint()).toBe(iso(20000));
   });
 
-  it("일시정지 이벤트 없이 시간이 크게 건너뛰면(절전) 쓰지 않고, 깨어나 다시 재생되면 쓴다", async () => {
+  it("일시정지 이벤트 없이 시간이 크게 건너뛰면(절전) 쓰지 않고, 깨어나 다시 재생돼도 마지막 시청 뒤 10분이 지났으면 쓰지 않는다", async () => {
     const section = await loadSessionExtendSection();
     const video = section.startVideo();
     video.position += 10;
@@ -1767,9 +1767,9 @@ describe("content.js 재생 중에는 세션을 닫지 않는다 — 체크포�
     vi.setSystemTime(Date.now() + 2 * HOUR * 1000);
     expect(await section.nextCheckpoint()).toBeUndefined();
 
+    // 알람이 아직 닫지 못한 세션이라 되살리지 않는다
     video.position += 10;
-    const wokeAt = Date.now() + section.api.WATCH_CHECKPOINT_INTERVAL_MS;
-    expect(await section.nextCheckpoint()).toBe(iso(wokeAt));
+    expect(await section.nextCheckpoint()).toBeUndefined();
   });
 
   it("재생 위치를 읽지 못하는 플레이어는 재생 구간이 열려 있을 때만 쓴다", async () => {
@@ -1900,6 +1900,226 @@ describe("content.js 재생 중에는 세션을 닫지 않는다 — 체크포�
     await checkpoint(); // 40초: 둘 다 멈춤
 
     expect(written).toEqual([iso(10000), iso(20000), iso(30000), iso(30000)]);
+  });
+});
+
+// 절전처럼 재생 위치가 10분 넘게 멈췄다가 다시 움직이는 경우. 멈춤 이벤트는 없거나 깰 때 온다.
+// 깬 뒤 백그라운드 알람(1분마다)보다 체크포인트(10초마다)가 먼저 돌 수 있다
+describe("content.js 재생 위치가 10분 넘게 멈췄다 다시 움직이면 앞 세션을 되살리지 않고 새 시청으로 나눈다", () => {
+  const SECOND = 1000;
+  const MINUTE = 60 * SECOND;
+  const HOUR = 60 * MINUTE;
+  const iso = (ms) => new Date(ms).toISOString();
+  let browser;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse("2026-10-26T10:00:00Z"));
+    browser = createTabBrowser();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // 재생 중인 영상에 들어와 2분 본다. 마지막 시청 시각은 2분째 체크포인트 값이다
+  async function watchTwoMinutes() {
+    const page = await browser.openPage({ videoId: "AAAA", position: 0 });
+    startPlaying(page.video());
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    const dump = browser.storage.dump();
+    return {
+      page,
+      el: page.video(),
+      sessionId: dump.currentSession.sessionId,
+      lastWatchedMs: Date.parse(dump.lastWatchedAt),
+    };
+  }
+
+  // 절전: 타이머도 재생 위치도 멈춘 채 시계만 흐른다. 멈춤 이벤트는 오지 않는다
+  function sleepFor(el, ms) {
+    const position = el.currentTime;
+    vi.setSystemTime(Date.now() + ms);
+    el.currentTime = position;
+  }
+
+  // 재생 상태 그대로 위치만 멈춘다(로딩). 다시 움직이면 그 자리부터 흐른다
+  function setPositionRate(el, rate) {
+    const position = el.currentTime;
+    el.currentTime = position;
+    el.playbackRate = rate;
+  }
+
+  // background 알람처럼 마지막 시청 뒤 10분이 지났을 때만 닫는다
+  async function alarm() {
+    const { endSession } = await import("../storage.js");
+    await endSession({ minIdleMs: 10 * MINUTE });
+    await flushPendingMicrotasks(50);
+  }
+
+  async function checkpoints(count) {
+    await vi.advanceTimersByTimeAsync(count * 10 * SECOND);
+    await flushPendingMicrotasks(50);
+  }
+
+  it("깬 뒤 재생 위치가 움직여도 마지막 시청 뒤 10분이 지났으면 쓰지 않고, background에 세션 종료 검사를 바로 맡긴다", async () => {
+    const { el, lastWatchedMs } = await watchTwoMinutes();
+
+    sleepFor(el, 12 * MINUTE);
+    await checkpoints(1);
+
+    expect(browser.storage.dump().lastWatchedAt).toBe(iso(lastWatchedMs));
+    expect(browser.sessionTimeoutChecks).toEqual([Date.now()]);
+  });
+
+  it("그 뒤 세션이 닫히면 종료 시각은 잠들기 전 마지막 시청 + 10분이고, 다음 체크포인트에서 이어지는 재생을 새 세션의 새 기록으로 나눈다", async () => {
+    const { el, sessionId, lastWatchedMs } = await watchTwoMinutes();
+    const [first] = browser.recordsOf("AAAA");
+
+    sleepFor(el, 12 * MINUTE);
+    await checkpoints(1);
+    await alarm();
+    expect(browser.storage.dump().sessions).toEqual([
+      expect.objectContaining({
+        sessionId,
+        endTime: iso(lastWatchedMs + 10 * MINUTE),
+      }),
+    ]);
+
+    await checkpoints(1);
+    const [closed, resumed] = browser.recordsOf("AAAA");
+    // 앞 기록의 시청 시간에는 잠든 12분이 들어가고 실제 재생 시간에는 빠진다
+    expect(closed).toMatchObject({
+      eventId: first.eventId,
+      watchedSeconds: 2 * 60 + 12 * 60 + 20,
+      playedSeconds: 2 * 60 + 20,
+    });
+    expect(resumed).toMatchObject({ resumedFromEventId: first.eventId });
+    const dump = browser.storage.dump();
+    expect(dump.currentSession.sessionId).not.toBe(sessionId);
+    expect(dump.lastWatchedAt).toBe(iso(Date.now()));
+  });
+
+  it("알람이 늦어도 앞 세션이 닫히기 전에는 나누지 않아, 앞 세션이 새 세션에 묶이지 않고 잠들기 전 마지막 시청 + 10분으로 닫힌다", async () => {
+    const { el, sessionId, lastWatchedMs } = await watchTwoMinutes();
+
+    sleepFor(el, 12 * MINUTE);
+    await checkpoints(3);
+    expect(browser.recordsOf("AAAA")).toHaveLength(1);
+    expect(browser.storage.dump().lastWatchedAt).toBe(iso(lastWatchedMs));
+
+    await alarm();
+    expect(browser.storage.dump().sessions).toEqual([
+      expect.objectContaining({
+        sessionId,
+        endTime: iso(lastWatchedMs + 10 * MINUTE),
+      }),
+    ]);
+  });
+
+  it("깬 직후 알람이 먼저 세션을 닫아도 같은 결과로 나눈다", async () => {
+    const { el, sessionId, lastWatchedMs } = await watchTwoMinutes();
+    const [first] = browser.recordsOf("AAAA");
+
+    sleepFor(el, 12 * MINUTE);
+    await alarm();
+    expect(browser.storage.dump().sessions[0].endTime).toBe(
+      iso(lastWatchedMs + 10 * MINUTE),
+    );
+
+    await checkpoints(2);
+    const [, resumed] = browser.recordsOf("AAAA");
+    expect(resumed).toMatchObject({ resumedFromEventId: first.eventId });
+    expect(browser.storage.dump().currentSession.sessionId).not.toBe(sessionId);
+    expect(browser.sessionTimeoutChecks).toEqual([]);
+  });
+
+  it("깰 때 멈춤 이벤트가 오고 곧 저절로 다시 재생돼도, 앞 세션을 되살리지 않고 닫힌 뒤 새 기록으로 나눈다", async () => {
+    const { el, sessionId, lastWatchedMs } = await watchTwoMinutes();
+    const [first] = browser.recordsOf("AAAA");
+
+    sleepFor(el, 12 * MINUTE);
+    pausePlaying(el);
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    startPlaying(el);
+    await checkpoints(1);
+    expect(browser.storage.dump().lastWatchedAt).toBe(iso(lastWatchedMs));
+
+    await alarm();
+    await checkpoints(1);
+    expect(browser.storage.dump().sessions[0]).toMatchObject({
+      sessionId,
+      endTime: iso(lastWatchedMs + 10 * MINUTE),
+    });
+    const [, resumed] = browser.recordsOf("AAAA");
+    expect(resumed).toMatchObject({ resumedFromEventId: first.eventId });
+  });
+
+  it("깬 뒤 잠깐 재생하고 멈춘 사이 세션이 닫히면, 다시 재생하는 순간 새 기록으로 나눈다", async () => {
+    const { el } = await watchTwoMinutes();
+    const [first] = browser.recordsOf("AAAA");
+
+    sleepFor(el, 12 * MINUTE);
+    await checkpoints(1);
+    pausePlaying(el);
+    await alarm();
+    await checkpoints(1);
+    expect(browser.recordsOf("AAAA")).toHaveLength(1);
+
+    startPlaying(el);
+    await flushPendingMicrotasks(50);
+    const [, resumed] = browser.recordsOf("AAAA");
+    expect(resumed).toMatchObject({ resumedFromEventId: first.eventId });
+  });
+
+  it("10분보다 짧게 잠들었으면 깬 뒤 그대로 마지막 시청 시각을 쓰고 새 기록을 만들지 않는다", async () => {
+    const { el } = await watchTwoMinutes();
+
+    sleepFor(el, 8 * MINUTE);
+    await checkpoints(2);
+
+    expect(browser.storage.dump().lastWatchedAt).toBe(iso(Date.now()));
+    expect(browser.recordsOf("AAAA")).toHaveLength(1);
+    expect(browser.sessionTimeoutChecks).toEqual([]);
+  });
+
+  it("다른 탭이 마지막 시청 시각을 갱신해 세션이 살아 있는 동안 이 탭만 위치가 10분 넘게 멈췄다 움직이면, 같은 세션의 새 기록으로 나눈다", async () => {
+    const { el, sessionId } = await watchTwoMinutes();
+    const [first] = browser.recordsOf("AAAA");
+
+    setPositionRate(el, 0);
+    for (let i = 0; i < 12; i++) {
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      // 다른 탭의 재생 중 체크포인트
+      await browser.storage.set({ lastWatchedAt: iso(Date.now()) });
+    }
+    setPositionRate(el, 1);
+    await checkpoints(2);
+
+    const [, resumed] = browser.recordsOf("AAAA");
+    expect(resumed).toMatchObject({ resumedFromEventId: first.eventId });
+    expect(browser.storage.dump().currentSession).toMatchObject({
+      sessionId,
+      videoCount: 1,
+    });
+    expect(browser.sessionTimeoutChecks).toEqual([]);
+  });
+
+  it("숨은 탭이 3시간 상한에 걸려 세션이 닫혀도, 위치가 계속 움직이며 재생 중이면 새 기록을 만들지 않는다", async () => {
+    const page = await browser.openPage({
+      videoId: "AAAA",
+      position: 0,
+      hidden: true,
+    });
+    startPlaying(page.video());
+    await vi.advanceTimersByTimeAsync(3 * HOUR + 10 * MINUTE);
+    await alarm();
+    expect(browser.storage.dump().currentSession).toBeNull();
+
+    await checkpoints(6);
+    expect(browser.recordsOf("AAAA")).toHaveLength(1);
+    expect(browser.storage.dump().currentSession).toBeNull();
+    expect(browser.sessionTimeoutChecks).toEqual([]);
   });
 });
 
@@ -3269,6 +3489,8 @@ function createTabBrowser({
 } = {}) {
   const storage = injectedStorage ?? createSharedStorage(initialStorage);
   const errorReports = [];
+  // background에 세션 종료 검사를 맡긴 시각
+  const sessionTimeoutChecks = [];
 
   async function openPage({
     tabId = 7,
@@ -3306,6 +3528,9 @@ function createTabBrowser({
           id: "fake-extension-id",
           sendMessage: async (message) => {
             if (message.type === "client-error") errorReports.push(message);
+            if (message.type === "check-session-timeout") {
+              sessionTimeoutChecks.push(Date.now());
+            }
             if (message.type !== "get-tab-id") return undefined;
             if (tabIdFails) throw new Error("Could not establish connection");
             return tabId;
@@ -3338,6 +3563,7 @@ function createTabBrowser({
     return {
       api,
       identity: () => api.captureTrackedVideoIdentity(),
+      video: () => video,
       async play(seconds) {
         video.paused = false;
         video.dispatch("play");
@@ -3404,7 +3630,14 @@ function createTabBrowser({
     return [...closed, ...live].filter((v) => v.videoId === videoId);
   }
 
-  return { storage, errorReports, openPage, recordsOf, stopTimers };
+  return {
+    storage,
+    errorReports,
+    sessionTimeoutChecks,
+    openPage,
+    recordsOf,
+    stopTimers,
+  };
 }
 
 describe("content.js 온보딩 전(설치일 없음)에는 기록하지 않는다", () => {
