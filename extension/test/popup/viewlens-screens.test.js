@@ -12,6 +12,7 @@ async function loadScreens() {
     vlShareLines: g.vlShareLines,
     VL: g.VL,
     koreanDateLabel: g.koreanDateLabel,
+    collectingDetail: g.collectingDetail,
   };
 }
 
@@ -35,9 +36,11 @@ describe("screenToday — 서버 집계 기준 그래프 영역", () => {
   let screenToday;
   let VL;
   let koreanDateLabel;
+  let collectingDetail;
 
   beforeEach(async () => {
-    ({ screenToday, VL, koreanDateLabel } = await loadScreens());
+    ({ screenToday, VL, koreanDateLabel, collectingDetail } =
+      await loadScreens());
   });
 
   function render(dayOverrides = {}, status = "ok", todayOverrides = {}) {
@@ -134,6 +137,45 @@ describe("screenToday — 서버 집계 기준 그래프 영역", () => {
     expect(textOf(html)).toContain(
       "음악에 시간을 가장 많이 썼어요 스포츠 영상을 가장 많이 봤어요 (9개) 영상 2개 수집 중 영상 13개",
     );
+  });
+
+  it("수집 중 표시는 시청 중이면 영상 수와 안내, 마지막 시청 뒤 30초가 지나면 시청 종료와 남은 시간을 보인다", () => {
+    const now = Date.now();
+    const show = (lastWatchedMs) => {
+      VL._lastWatchedAt = new Date(lastWatchedMs).toISOString();
+      return textOf(
+        render({}, "ok", {
+          dateLabel: koreanDateLabel(new Date()),
+          collectingCount: 2,
+          collectingTimer: collectingDetail(VL._lastWatchedAt, now),
+        }),
+      );
+    };
+
+    expect(show(now)).toContain(
+      "영상 2개 수집 중 10분 동안 새로운 시청이 감지되지 않으면 피드백이 생성돼요.",
+    );
+    expect(show(now - 2 * 60 * 1000)).toContain(
+      "시청 종료 감지 8분 00초 뒤 피드백이 생성돼요.",
+    );
+  });
+
+  it("기록이 없는 오늘 화면의 수집 중 배너도 같은 두 줄을 보이고, 예전 고정 안내는 없다", () => {
+    const now = Date.now();
+    VL._lastWatchedAt = new Date(now).toISOString();
+    const text = textOf(
+      render({ confirmedCount: 0, unconfirmedCount: 0 }, "ok", {
+        dateLabel: koreanDateLabel(new Date()),
+        isEmpty: true,
+        collectingCount: 2,
+        collectingTimer: collectingDetail(VL._lastWatchedAt, now),
+      }),
+    );
+
+    expect(text).toContain(
+      "영상 2개 수집 중 10분 동안 새로운 시청이 감지되지 않으면 피드백이 생성돼요.",
+    );
+    expect(text).not.toContain("이 시간 안에 더 시청하지 않으면");
   });
 
   it("확인 중인 영상이 없으면 그 줄을 숨긴다", () => {

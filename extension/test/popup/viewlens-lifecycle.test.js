@@ -280,7 +280,16 @@ describe("팝업을 닫을 때", () => {
 });
 
 describe("수집 중 표시", () => {
-  it("시청 중이면 1초마다 영상 수와 남은 시간을 갱신하고, 수집이 끝나면 표시를 내린다", async () => {
+  const WATCHING_TEXT =
+    "10분 동안 새로운 시청이 감지되지 않으면 피드백이 생성돼요.";
+  const countdownText = (mins, secs) =>
+    `${mins}분 ${String(secs).padStart(2, "0")}초 뒤 피드백이 생성돼요.`;
+  const shown = (root) => ({
+    title: root.querySelector("#vl-collecting-count").textContent,
+    detail: root.querySelector("#vl-collecting-timer").textContent,
+  });
+
+  it("시청 중이면 1초마다 영상 수와 시청 중 안내를 갱신하고, 수집이 끝나면 표시를 내린다", async () => {
     const { root, emitChange } = await bootPopup(
       participant({
         group: "EXP",
@@ -295,12 +304,10 @@ describe("수집 중 표시", () => {
 
     await emitChange({ currentSession: { newValue: { videoCount: 3 } } });
     vi.advanceTimersByTime(1000);
-    expect(root.querySelector("#vl-collecting-count").textContent).toBe(
-      "영상 3개 수집 중",
-    );
-    expect(root.querySelector("#vl-collecting-timer").textContent).toMatch(
-      /^피드백까지 \d+분 \d{2}초$/,
-    );
+    expect(shown(root)).toEqual({
+      title: "영상 3개 수집 중",
+      detail: WATCHING_TEXT,
+    });
 
     await emitChange({
       currentSession: { newValue: null },
@@ -336,11 +343,65 @@ describe("수집 중 표시", () => {
       expect(root.querySelector("#vl-collecting-count")).not.toBeNull(),
     );
 
-    expect(root.querySelector("#vl-collecting-count").textContent).toBe(
-      "영상 3개 수집 중",
+    expect(shown(root)).toEqual({
+      title: "영상 3개 수집 중",
+      detail: WATCHING_TEXT,
+    });
+  });
+
+  // 재생 중인 탭은 10초마다 마지막 시청 시각을 갱신한다. 30초 넘게 갱신이 없으면 멈춘 것으로 본다
+  it("마지막 시청 뒤 30초가 지나면 시청 종료로 바꿔 피드백까지 남은 시간을 세고, 10분이 지나면 생성 중으로 바꾼다", async () => {
+    const now = Date.now();
+    const { root } = await bootPopup(
+      participant({
+        group: "EXP",
+        installDate: daysAgo(BASELINE_DAYS + 1),
+        currentSession: { videoCount: 2 },
+        lastWatchedAt: new Date(now).toISOString(),
+      }),
+      { now },
     );
-    expect(root.querySelector("#vl-collecting-timer").textContent).toMatch(
-      /^피드백까지 \d+분 \d{2}초$/,
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-collecting-count")).not.toBeNull(),
     );
+
+    vi.advanceTimersByTime(29 * 1000);
+    expect(shown(root)).toEqual({
+      title: "영상 2개 수집 중",
+      detail: WATCHING_TEXT,
+    });
+
+    vi.advanceTimersByTime(1000);
+    expect(shown(root)).toEqual({
+      title: "시청 종료 감지",
+      detail: countdownText(9, 30),
+    });
+
+    vi.advanceTimersByTime((9 * 60 + 30) * 1000);
+    expect(shown(root)).toEqual({
+      title: "시청 종료 감지",
+      detail: "피드백 생성 중...",
+    });
+  });
+
+  it("팝업을 열 때 이미 멈춘 뒤면 처음 그린 화면부터 시청 종료와 남은 시간을 보인다", async () => {
+    const now = Date.now();
+    const { root } = await bootPopup(
+      participant({
+        group: "EXP",
+        installDate: daysAgo(BASELINE_DAYS + 1),
+        currentSession: { videoCount: 2 },
+        lastWatchedAt: new Date(now - 2 * 60 * 1000).toISOString(),
+      }),
+      { now },
+    );
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-collecting-count")).not.toBeNull(),
+    );
+
+    expect(shown(root)).toEqual({
+      title: "시청 종료 감지",
+      detail: countdownText(8, 0),
+    });
   });
 });

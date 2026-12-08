@@ -764,6 +764,73 @@ describe("endSession — 세션 종료 시각", () => {
     expect(await getAllSessions()).toEqual(closed);
   });
 
+  // 재생 중인 탭은 체크포인트마다 마지막 시청 시각을 갱신한다. 영상 하나를 오래 본 세션은 그 시각 + 10분에 끝난다
+  const watched = (iso) =>
+    global.chrome.storage.local.set({ lastWatchedAt: iso });
+
+  it("현재 세션은 마지막 시청 시각이 마지막 영상 기록보다 늦으면 그 시각 + 10분이 종료 시각이다", async () => {
+    await start("s1", "2026-01-01T00:00:00Z");
+    await setVideo("s1", "v1", "2026-01-01T00:00:00Z");
+    await watched("2026-01-01T00:30:00Z");
+    now("2026-01-01T00:41:00Z");
+
+    await endSession();
+
+    expect((await getAllSessions())[0].endTime).toBe(
+      at("2026-01-01T00:40:00Z"),
+    );
+  });
+
+  it("마지막 시청 시각을 써도 지금을 넘지 않는다", async () => {
+    await start("s1", "2026-01-01T00:00:00Z");
+    await setVideo("s1", "v1", "2026-01-01T00:00:00Z");
+    await watched("2026-01-01T00:30:00Z");
+    now("2026-01-01T00:35:00Z");
+
+    await endSession();
+
+    expect((await getAllSessions())[0].endTime).toBe(
+      at("2026-01-01T00:35:00Z"),
+    );
+  });
+
+  it("함께 닫히는 지난 세션에는 마지막 시청 시각을 쓰지 않는다", async () => {
+    await start("new", "2026-10-25T10:56:00Z");
+    await setVideo("old", "v1", "2026-10-23T13:55:00Z");
+    await setVideo("new", "v2", "2026-10-25T10:56:00Z");
+    await watched("2026-10-25T10:58:00Z");
+    now("2026-10-25T11:09:00Z");
+
+    const closed = await endSession();
+
+    const endOf = (id) => closed.find((s) => s.sessionId === id).endTime;
+    expect(endOf("old")).toBe(at("2026-10-23T14:05:00Z"));
+    expect(endOf("new")).toBe(at("2026-10-25T11:08:00Z"));
+  });
+
+  it("종료 중 늦게 도착한 같은 세션 영상을 합쳐도 마지막 시청 시각 기준 종료 시각을 지킨다", async () => {
+    await start("s1", "2026-01-01T00:00:00Z");
+    await setVideo("s1", "v1", "2026-01-01T00:00:00Z");
+    await watched("2026-01-01T00:30:00Z");
+    now("2026-01-01T00:45:00Z");
+    const originalRemove = global.chrome.storage.local.remove;
+    global.chrome.storage.local.remove = vi.fn((keys) => {
+      global.chrome.storage.local.set({
+        video__s1__late: {
+          videoId: "v2",
+          title: "제목-v2",
+          watchedAt: "2026-01-01T00:05:00Z",
+        },
+      });
+      return originalRemove(keys);
+    });
+
+    const closed = await endSession();
+
+    expect(closed[0].videos.map((v) => v.videoId)).toEqual(["v1", "v2"]);
+    expect(closed[0].endTime).toBe(at("2026-01-01T00:40:00Z"));
+  });
+
   it("닫을 세션이 없으면 빈 배열을 돌려준다", async () => {
     expect(await endSession()).toEqual([]);
     await start("s1", "2026-01-01T00:00:00Z");
