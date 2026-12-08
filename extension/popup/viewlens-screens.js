@@ -390,7 +390,7 @@ function screenToday() {
       <span style="width:6px;height:6px;margin-top:4px;border-radius:50%;background:var(--vl-accent);flex-shrink:0;animation:vlBlink 1.6s ease-in-out infinite"></span>
       <div style="display:flex;flex-direction:column;gap:1px;line-height:1.3">
         <span id="vl-collecting-count" style="font-size:var(--vl-fs-2);font-weight:600;color:var(--vl-accent)">${collectingTitle(d.collectingCount, VL._lastWatchedAt)}</span>
-        <span id="vl-collecting-timer" style="font-size:var(--vl-fs-2);font-weight:500;color:var(--vl-accent);opacity:0.8;word-break:keep-all">${d.collectingTimer || ""}</span>
+        <span id="vl-collecting-timer" style="font-size:var(--vl-fs-2);font-weight:400;color:var(--vl-accent);opacity:0.8;word-break:keep-all">${d.collectingTimer || ""}</span>
       </div>
     </div>`
     : "";
@@ -405,7 +405,7 @@ function screenToday() {
   // "영상 N개"는 시청 시간이 확인된 유효 영상(리뷰와 같은 기준), 확인 중인 영상은 따로 센다.
   const countBlock = `<div style="display:flex;flex-direction:column;align-items:flex-end;gap:1px;color:var(--vl-ink-2);font-size:var(--vl-fs-2);font-weight:600;line-height:1.3;white-space:nowrap">
       <span>영상 ${view.confirmedCount}개</span>
-      ${isToday && view.unconfirmedCount > 0 ? `<span style="color:var(--vl-ink-3);font-weight:500">시청 시간 확인 중 ${view.unconfirmedCount}개</span>` : ""}
+      ${isToday && view.unconfirmedCount > 0 ? `<span style="color:var(--vl-ink-3);font-weight:400">시청 시간 확인 중 ${view.unconfirmedCount}개</span>` : ""}
     </div>`;
   // 수집 중·스크롤 안내가 없으면 제목 아래 줄을 두지 않고 영상 수를 제목 오른쪽에 붙인다
   const statusRow = isCollecting ? collectingRow : scrollNudgeRow;
