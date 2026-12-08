@@ -831,4 +831,37 @@ describe("팝업이 열린 채 저장소가 바뀔 때", () => {
       expect(server.count("/api/viewing-summary")).toBe(2),
     );
   });
+
+  // 백그라운드는 응답 대기 세션 → 리뷰 → 분포가 채워진 세션 순으로 저장한다
+  it("오늘 첫 세션의 리뷰가 세션보다 먼저 저장돼도, 세션이 저장되면 그 리뷰를 가린 채 보여 준다", async () => {
+    const { root, emitChange } = await bootReady(
+      participant({ group: "EXP", installDate: IN_PROGRESS(), sessions: [] }),
+    );
+
+    await emitChange({
+      sessions: {
+        newValue: [
+          session("s1", {
+            categoryDistribution: undefined,
+            syncedToServer: false,
+          }),
+        ],
+      },
+    });
+    await emitChange({
+      todayReviewsCache: {
+        newValue: { anonymousId: "anon-1", reviews: [todayReview("새 리뷰")] },
+      },
+    });
+    await emitChange({
+      sessions: { newValue: [session("s1", { review: "새 리뷰" })] },
+    });
+
+    expect(root.textContent).toContain("새 리뷰");
+    expect(root.textContent).not.toContain("잠깐 본 영상만");
+    expect(root.querySelector("#vl-feedback-confirm-btn")).not.toBeNull();
+    // 다른 탭으로 가면 확인하지 않은 리뷰가 있다고 오늘 탭에 점을 띄운다
+    click(root, '[data-tab="feedback"]');
+    expect(root.querySelector('[data-tab="today"] span')).not.toBeNull();
+  });
 });
