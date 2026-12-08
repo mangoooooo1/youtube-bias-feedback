@@ -1849,6 +1849,58 @@ describe("content.js 재생 중에는 세션을 닫지 않는다 — 체크포�
     video.position += 10;
     expect(await section.nextCheckpoint()).toBeDefined();
   });
+
+  it("두 탭 중 한 탭을 멈춰도 다른 탭이 재생 중이면 체크포인트마다 지금으로 써 뒤로 가지 않고, 둘 다 멈추면 마지막 재생 때 값에 머문다", async () => {
+    const store = {};
+    // 탭마다 따로 불러온 content.js가 저장소 하나를 같이 쓴다. 불러올 때의 <video>에 연결되므로 불러오자마자 시작한다
+    const openTab = async (eventId) => {
+      const el = createSteppedVideoElement();
+      const { api } = await loadContent({
+        chrome: {
+          runtime: { id: "fake-extension-id" },
+          storage: {
+            local: {
+              get: async () => ({}),
+              set: async (obj) => Object.assign(store, obj),
+            },
+            onChanged: { addListener: () => {} },
+          },
+        },
+        document: { querySelector: () => el },
+        console: { log: () => {}, warn: () => {} },
+      });
+      api.resetWatchTracker();
+      api.rememberTrackedVideo("s1", eventId, `v-${eventId}`);
+      return { api, el };
+    };
+    const tabA = await openTab("eA");
+    const tabB = await openTab("eB");
+    const INTERVAL = tabA.api.WATCH_CHECKPOINT_INTERVAL_MS;
+    const written = [];
+    const checkpoint = async (ms = INTERVAL) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      written.push(store.lastWatchedAt);
+    };
+
+    tabA.el.position += 10;
+    tabB.el.position += 10;
+    await checkpoint(); // 10초: 둘 다 재생 중
+
+    // B는 15초에 멈춘다. 멈추기 전에 움직였으니 다음 체크포인트에서 한 번 더 쓰는데, 멈춘 시각이 아니라 그 체크포인트 시각이다
+    await vi.advanceTimersByTimeAsync(INTERVAL / 2);
+    tabB.el.position += 5;
+    pausePlaying(tabB.el);
+    tabA.el.position += 10;
+    await checkpoint(INTERVAL / 2); // 20초
+
+    tabA.el.position += 10;
+    await checkpoint(); // 30초: A만 재생 중
+
+    pausePlaying(tabA.el);
+    await checkpoint(); // 40초: 둘 다 멈춤
+
+    expect(written).toEqual([iso(10000), iso(20000), iso(30000), iso(30000)]);
+  });
 });
 
 // 같은 탭에서 같은 영상을 다시 열 때 이어 쓰려고, 체크포인트와 함께 이 탭의 마지막 기록을 남긴다
