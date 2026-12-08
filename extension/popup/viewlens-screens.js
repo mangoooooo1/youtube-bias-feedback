@@ -220,7 +220,7 @@ function collectingTitle(count, lastWatchedAt, nowMs = Date.now()) {
 function collectingDetail(lastWatchedAt, nowMs = Date.now()) {
   if (!lastWatchedAt) return "";
   if (_isWatching(lastWatchedAt, nowMs)) {
-    return "10분 동안 새로운 시청이 감지되지 않으면 피드백이 생성돼요.";
+    return "시청 종료 10분 뒤 피드백이 생성돼요.";
   }
   const remaining = COLLECTING_TIMEOUT_MS - (nowMs - Date.parse(lastWatchedAt));
   if (!(remaining > 0)) return "";
