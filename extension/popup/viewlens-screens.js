@@ -388,9 +388,9 @@ function screenToday() {
     ? `
     <div style="display:flex;align-items:flex-start;gap:6px">
       <span style="width:6px;height:6px;margin-top:4px;border-radius:50%;background:var(--vl-accent);flex-shrink:0;animation:vlBlink 1.6s ease-in-out infinite"></span>
-      <div style="display:flex;flex-direction:column;gap:1px">
+      <div style="display:flex;flex-direction:column;gap:1px;line-height:1.3">
         <span id="vl-collecting-count" style="font-size:var(--vl-fs-2);font-weight:600;color:var(--vl-accent)">${collectingTitle(d.collectingCount, VL._lastWatchedAt)}</span>
-        <span id="vl-collecting-timer" style="font-size:var(--vl-fs-2);color:var(--vl-accent);opacity:0.8;word-break:keep-all">${d.collectingTimer || ""}</span>
+        <span id="vl-collecting-timer" style="font-size:var(--vl-fs-2);font-weight:500;color:var(--vl-accent);opacity:0.8;word-break:keep-all">${d.collectingTimer || ""}</span>
       </div>
     </div>`
     : "";
