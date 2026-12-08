@@ -170,6 +170,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(() => sendResponse(null));
     return true;
   }
+  // content가 마지막 시청 뒤 10분이 지난 세션을 찾으면(절전에서 깬 직후 등) 알람을 기다리지 않고 같은 검사를 한다
+  if (message?.type === "check-session-timeout") {
+    runSessionTimeoutCheck();
+    return;
+  }
   // 팝업이 등록 직후와 알림 테스트 버튼에서 맡긴다. 띄울지는 집단을 보고 여기서 정한다
   if (message?.type === "send-setup-notification") {
     sendSetupNotification()
@@ -234,15 +239,23 @@ function runPeriodicTasks() {
     reportClientError("TASK_CRASHED", "background.serverTasks");
   });
   // 로컬 세션 종료 판정은 서버와 무관하므로 게이트를 기다리지 않는다.
-  // 네 큐는 withQueueLock이 예외를 흡수하지만 이 경로는 그 밖이라 여기서 직접 받는다.
+  runSessionTimeoutCheck();
+  // 실패해도 다음 틱에 다시 지우므로 보고하지 않는다
+  pruneTabWatches().catch(() => {});
+}
+
+/**
+ * 세션 종료 검사를 돌린다. 알람 틱과, content가 오래된 세션을 찾아 맡길 때 쓴다.
+ * 네 큐는 withQueueLock이 예외를 흡수하지만 이 경로는 그 밖이라 여기서 직접 받는다.
+ * @returns {void}
+ */
+function runSessionTimeoutCheck() {
   checkSessionTimeout().catch((error) => {
     console.error(
       `[background] task=session_timeout result=crashed error=${error?.message}`,
     );
     reportClientError("TASK_CRASHED", "background.sessionTimeout");
   });
-  // 실패해도 다음 틱에 다시 지우므로 보고하지 않는다
-  pruneTabWatches().catch(() => {});
 }
 
 /**

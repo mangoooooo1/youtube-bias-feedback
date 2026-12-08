@@ -231,6 +231,34 @@ let writeQueue = Promise.resolve();
 // 마지막 시청(영상 기록·재생 중 체크포인트) 후 이 시간이 지난 세션에는 새 영상을 넣지 않는다.
 const SESSION_TIMEOUT_MS = 10 * 60 * 1000;
 
+// 이 탭이 아는 가장 늦은 마지막 시청 시각(ms). 자기가 쓴 값, 다른 탭이 쓴 값(저장소 변경 알림), 기록할 때 읽은 값으로 갱신한다
+let lastKnownWatchedAtMs = null;
+
+/**
+ * 알게 된 마지막 시청 시각을 반영한다. 아는 값보다 이르면 무시한다.
+ * @param {string|number|null|undefined} value - ISO 문자열 또는 ms
+ * @returns {void}
+ */
+function noteLastWatchedAt(value) {
+  const ms = typeof value === "number" ? value : Date.parse(value);
+  if (!Number.isFinite(ms)) return;
+  if (lastKnownWatchedAtMs == null || ms > lastKnownWatchedAtMs) {
+    lastKnownWatchedAtMs = ms;
+  }
+}
+
+/**
+ * background 알람이 닫을 세션인가(마지막 시청 뒤 10분이 지남). 아는 값이 없으면 아니다.
+ * @param {number} now
+ * @returns {boolean}
+ */
+function lastWatchedIsStale(now) {
+  return (
+    lastKnownWatchedAtMs != null &&
+    now - lastKnownWatchedAtMs >= SESSION_TIMEOUT_MS
+  );
+}
+
 /**
  * 세션 ID를 만든다. 서버의 sessionId는 참여자 구분 없이 UNIQUE라, 같은 밀리초에 시작한 다른 참여자와
  * 겹치지 않게 anonymousId 해시(FNV-1a 32비트, 16진수 8자)를 붙인다. 원본 ID는 세션 ID에 드러나지 않는다.
@@ -513,6 +541,7 @@ function recordVideo(
         participantToken,
         installDate,
       } = stored;
+      noteLastWatchedAt(lastWatchedAt);
 
       // 이 탭에서 마지막 재생 후 10분 안에 같은 영상을 다시 열었으면(새로고침, 홈에 갔다 돌아옴) 그 기록에 이어 쓴다.
       // 세션이 이미 닫혔어도 이어 쓴다. 이 탭이 다른 기록을 재는 중이면 저장값이 그보다 오래된 것이라 쓰지 않는다
@@ -651,6 +680,7 @@ function recordVideo(
           },
         }),
       });
+      noteLastWatchedAt(now);
       console.log("[content] recorded:", { videoId, title });
 
       // 서버에 즉시 전송 — 성공(200) 시에만 sent:true로 갱신, 실패해도 여기서 재시도 안 함.
@@ -994,11 +1024,42 @@ function samplePlayedPosition(rateOverride) {
     // 1초는 이벤트 간격·배속 변경 오차 여유
     if (realSeconds >= 0 && realSeconds <= elapsedSeconds + 1) {
       tracker.playedSeconds += Math.min(realSeconds, elapsedSeconds);
-      if (realSeconds > 0) tracker.advancedSinceCheckpoint = true;
+      if (realSeconds > 0) noteAdvanced(tracker, now);
     }
   }
   tracker.lastPosition = position;
   tracker.lastPositionAt = now;
+}
+
+/**
+ * 재생 위치가 앞으로 움직인 것을 남긴다. 멈춤 이벤트 없이(절전·로딩) 위치가 SESSION_TIMEOUT_MS 넘게 안 움직였다가 다시 움직이면
+ * 그 뒤는 새 시청이라 표시해 둔다.
+ * @param {object} tracker - watchTracker
+ * @param {number} now
+ * @returns {void}
+ */
+function noteAdvanced(tracker, now) {
+  tracker.advancedSinceCheckpoint = true;
+  if (
+    tracker.lastAdvancedAt != null &&
+    now - tracker.lastAdvancedAt >= SESSION_TIMEOUT_MS
+  ) {
+    tracker.resumedAfterGap = true;
+  }
+  tracker.lastAdvancedAt = now;
+}
+
+/**
+ * 위치가 10분 넘게 멈췄다 다시 움직인 기록을 새 시청으로 나눌 때인가. 앞 세션이 닫혔거나 다른 탭이 세션을 이어 두고 있을 때다.
+ * 아직 닫히지 않은 오래된 세션 위에 새 기록을 만들면, 새 세션이 끝날 때까지 앞 세션이 닫히지 않는다
+ * @param {object} tracker - watchTracker
+ * @returns {boolean}
+ */
+function readyToSplitAfterGap(tracker) {
+  return (
+    tracker.resumedAfterGap &&
+    (tracker.sessionClosed || !lastWatchedIsStale(Date.now()))
+  );
 }
 
 /**
@@ -1008,12 +1069,25 @@ function samplePlayedPosition(rateOverride) {
  */
 function startNewWatchIfIdle() {
   if (!watchTracker || watchTracker.segmentStartAt != null) return;
+  if (
+    Date.now() - lastPlayingAt(watchTracker) < SESSION_TIMEOUT_MS &&
+    !readyToSplitAfterGap(watchTracker)
+  ) {
+    return;
+  }
+  startNewWatch();
+}
+
+/**
+ * 지금 기록을 지금까지의 값으로 확정하고, 같은 영상의 이어지는 재생을 새 기록으로 남긴다(앞 기록을 가리킴).
+ * @returns {boolean} 나눴으면 true
+ */
+function startNewWatch() {
   const identity = captureTrackedVideoIdentity();
-  if (!identity?.eventId) return;
+  if (!identity?.eventId) return false;
   // 이동 중 다음 영상의 play가 먼저 오면 주소가 이미 바뀌어 있다. 그 영상은 handleVideoChange가 기록한다
   const videoId = extractVideoId(location.href);
-  if (!videoId || videoId !== watchTracker.videoId) return;
-  if (Date.now() - lastPlayingAt(watchTracker) < SESSION_TIMEOUT_MS) return;
+  if (!videoId || videoId !== watchTracker.videoId) return false;
 
   const stats = captureWatchStatsSnapshot();
   writeWatchCheckpoint();
@@ -1035,6 +1109,7 @@ function startNewWatchIfIdle() {
     identity,
     identity.eventId,
   );
+  return true;
 }
 
 function onTrackedVideoPlay() {
@@ -1176,6 +1251,9 @@ function resetWatchTracker() {
     positionUnreadable: false,
     advancedSinceCheckpoint: false,
     sessionClosed: false,
+    // 위치가 마지막으로 앞으로 움직인 시각, 10분 넘게 멈췄다 다시 움직였는지(새 시청으로 나눌 대상)
+    lastAdvancedAt: null,
+    resumedAfterGap: false,
   };
   attachVideoTracking();
 }
@@ -1227,7 +1305,8 @@ function playbackAdvancedSinceCheckpoint(tracker) {
 }
 
 /**
- * 이번 체크포인트가 세션을 늘리는가(마지막 시청 시각을 지금으로 씀). 기록의 세션이 이미 닫혔으면 늘리지 않는다.
+ * 이번 체크포인트가 세션을 늘릴 재생인가(마지막 시청 시각을 지금으로 씀). 기록의 세션이 이미 닫혔으면 늘리지 않는다.
+ * 마지막 시청 뒤 10분이 지난 세션인지는 writeWatchCheckpoint가 따로 본다.
  * 숨은 탭은 기록 시청 시간이 백그라운드 상한 전일 때만 늘린다. 상한을 넘는 시간은 화면·리뷰·분석에 들어가지 않는다
  * @param {object} tracker - watchTracker
  * @param {{watchedSeconds: number}} stats - captureWatchStatsSnapshot 결과
@@ -1242,12 +1321,32 @@ function extendsSession(tracker, stats) {
   );
 }
 
+/**
+ * background에 세션 종료 검사를 바로 맡긴다. 깬 직후 알람이 늦게 돌아도 오래된 세션을 곧 닫게 한다.
+ * 못 보내도 1분 알람이 같은 검사를 하므로 보고하지 않는다
+ * @returns {void}
+ */
+function requestSessionTimeoutCheck() {
+  try {
+    chrome.runtime
+      .sendMessage({ type: "check-session-timeout" })
+      .catch(() => {});
+  } catch {
+    // 컨텍스트가 무효화됐거나 메시지를 보낼 수 없는 환경
+  }
+}
+
 function writeWatchCheckpoint() {
   const target = watchTracker?.checkpointTarget;
   const stats = captureWatchStatsSnapshot();
   if (!target?.eventId || !stats) return;
   const now = Date.now();
-  const extend = extendsSession(watchTracker, stats);
+  const playing = extendsSession(watchTracker, stats);
+  // 마지막 시청 뒤 10분이 지난 세션은 알람이 닫을 세션이라 늘리지 않는다. 절전에서 깬 직후처럼 알람보다 먼저 돌아도 되살리지 않는다
+  const stale = playing && lastWatchedIsStale(now);
+  if (stale) requestSessionTimeoutCheck();
+  const extend = playing && !stale;
+  if (extend) noteLastWatchedAt(now);
   watchTracker.advancedSinceCheckpoint = false;
   const entries = {
     [`${WATCH_CHECKPOINT_PREFIX}${target.eventId}`]: {
@@ -1277,7 +1376,23 @@ function writeWatchCheckpoint() {
   }
 }
 
-setInterval(writeWatchCheckpoint, WATCH_CHECKPOINT_INTERVAL_MS);
+/**
+ * 체크포인트 주기마다 돈다. 위치가 10분 넘게 멈췄다 다시 움직인 기록은 나눌 때가 되면 새 시청으로 나누고, 아니면 체크포인트를 쓴다.
+ * 영상을 떠날 때·탭을 닫을 때의 체크포인트에서는 나누지 않는다
+ * @returns {void}
+ */
+function runWatchCheckpoint() {
+  if (
+    watchTracker?.segmentStartAt != null &&
+    readyToSplitAfterGap(watchTracker) &&
+    startNewWatch()
+  ) {
+    return;
+  }
+  writeWatchCheckpoint();
+}
+
+setInterval(runWatchCheckpoint, WATCH_CHECKPOINT_INTERVAL_MS);
 
 /**
  * 연구자 모드 초기화로 참여자 ID가 지워지거나 다른 참여자로 바뀌면, 보던 영상은 앞 참여자의 기록이라 더 재지 않는다.
@@ -1317,10 +1432,22 @@ function noteSessionClosed(changes, area) {
   }
 }
 
+/**
+ * 다른 탭(과 이 탭)이 쓴 마지막 시청 시각을 알아 둔다. 다른 탭이 재생 중이면 세션은 오래되지 않았다.
+ * @param {Object<string, {oldValue?: any, newValue?: any}>} changes
+ * @param {string} area
+ * @returns {void}
+ */
+function noteLastWatchedAtChange(changes, area) {
+  if (area !== "local" || !changes.lastWatchedAt) return;
+  noteLastWatchedAt(changes.lastWatchedAt.newValue);
+}
+
 try {
   // 테스트용 저장소처럼 변경 이벤트가 없는 환경에서도 로드되게 한다
   chrome.storage.onChanged?.addListener(stopTrackingOnIdentityChange);
   chrome.storage.onChanged?.addListener(noteSessionClosed);
+  chrome.storage.onChanged?.addListener(noteLastWatchedAtChange);
 } catch {
   // 확장 리로드·업데이트로 컨텍스트가 무효화되면 chrome.* 접근이 예외를 던진다
 }
