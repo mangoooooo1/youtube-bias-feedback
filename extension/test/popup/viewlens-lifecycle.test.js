@@ -280,8 +280,7 @@ describe("팝업을 닫을 때", () => {
 });
 
 describe("수집 중 표시", () => {
-  const WATCHING_TEXT =
-    "10분 동안 새로운 시청이 감지되지 않으면 피드백이 생성돼요.";
+  const WATCHING_TEXT = "시청 종료 10분 뒤 피드백이 생성돼요.";
   const countdownText = (mins, secs) =>
     `${mins}분 ${String(secs).padStart(2, "0")}초 뒤 피드백이 생성돼요.`;
   const shown = (root) => ({
