@@ -1576,8 +1576,8 @@ async function boot() {
       VL.today = freshToday;
 
       // 팝업을 연 채로 오늘 첫 세션이 막 끝난 경우 — boot() 시점엔 오늘 세션이 0개라
-      // 대상에서 제외됐던 상태를 여기서 한 번만 다시 판정한다. 실제 리뷰 텍스트 반영은
-      // 아래 changes.todayReviewsCache 분기(background.js가 같은 시점에 함께 갱신)가 담당한다.
+      // 대상에서 제외됐던 상태를 여기서 한 번만 다시 판정한다. 리뷰는 이 세션보다 먼저
+      // 저장되므로 아래 분기가 대상이 아닐 때도 받아 둔 리뷰로 판정한다.
       if (!todayCumulativeEligible) {
         const nowEligible = feedbackActive && freshToday.sessionIds.length > 0;
         if (nowEligible) {
@@ -1587,6 +1587,7 @@ async function boot() {
             Object.values(VL._todayReviewsByDate || {}),
             todaySessionsOf(updatedSessions),
           );
+          VL._todayConfirmed = !VL._todayCumulative.locked;
         }
       } else {
         // 리뷰를 건너뛴 세션은 리뷰 캐시가 바뀌지 않고 세션의 응답 여부만 바뀐다 — 여기서 다시 판정해
@@ -1606,25 +1607,28 @@ async function boot() {
       }
     }
 
-    if (changes.todayReviewsCache && todayCumulativeEligible) {
+    if (changes.todayReviewsCache) {
       const newCache = changes.todayReviewsCache.newValue || null;
       if (newCache && newCache.anonymousId === stored.anonymousId) {
         const reviews = newCache.reviews || [];
+        // 오늘 첫 세션은 리뷰가 세션보다 먼저 저장된다. 대상이 되기 전에도 받아 둔다
         VL._todayReviewsByDate = Object.fromEntries(
           reviews.map((r) => [r.reviewDate, r]),
         );
-        VL._todayCumulative = await resolveTodayCumulative(
-          true,
-          reviews,
-          todaySessionsOf(VL._allSessions),
-        );
-        VL._todayConfirmed = !VL._todayCumulative.locked;
-        if (
-          !VL._todayCumulative.generating &&
-          isRealReview(VL._todayCumulative.review) &&
-          VL._todayConfirmed
-        ) {
-          clearUnviewedIconDot();
+        if (todayCumulativeEligible) {
+          VL._todayCumulative = await resolveTodayCumulative(
+            true,
+            reviews,
+            todaySessionsOf(VL._allSessions),
+          );
+          VL._todayConfirmed = !VL._todayCumulative.locked;
+          if (
+            !VL._todayCumulative.generating &&
+            isRealReview(VL._todayCumulative.review) &&
+            VL._todayConfirmed
+          ) {
+            clearUnviewedIconDot();
+          }
         }
       }
     }
