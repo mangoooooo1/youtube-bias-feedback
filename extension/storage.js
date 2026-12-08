@@ -13,7 +13,7 @@ function enqueue(task) {
   return run;
 }
 
-// 마지막 영상 기록 후 이 시간 동안 새 영상이 없으면 세션이 끝난 것으로 본다.
+// 마지막 시청(영상 기록·재생 중 체크포인트) 후 이 시간 동안 새 시청이 없으면 세션이 끝난 것으로 본다.
 // background.js의 종료 판정과 content.js의 새 세션 판정이 같은 값을 쓴다
 export const SESSION_TIMEOUT_MS = 10 * 60 * 1000;
 

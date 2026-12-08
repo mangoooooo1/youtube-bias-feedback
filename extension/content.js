@@ -543,7 +543,7 @@ function recordVideo(
       }
 
       // 브라우저가 꺼져 있어 알람이 아직 닫지 못한 세션은 이어 쓰지 않고 새 세션을 시작한다.
-      // 새 세션 ID를 "옛 세션 마지막 영상 + 10분"으로 정해, 같은 옛 세션을 본 탭들이 같은 세션으로 모인다.
+      // 새 세션 ID를 "옛 세션 마지막 시청 + 10분"으로 정해, 같은 옛 세션을 본 탭들이 같은 세션으로 모인다.
       // 옛 세션은 background 알람이 닫는다
       const lastMs = Date.parse(lastWatchedAt);
       const isStale =
