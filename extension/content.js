@@ -1024,7 +1024,15 @@ function samplePlayedPosition(rateOverride) {
     // 1초는 이벤트 간격·배속 변경 오차 여유
     if (realSeconds >= 0 && realSeconds <= elapsedSeconds + 1) {
       tracker.playedSeconds += Math.min(realSeconds, elapsedSeconds);
-      if (realSeconds > 0) noteAdvanced(tracker, now);
+      // 앞에서 읽은 뒤 움직인 만큼 곧바로 재생했다고 보고 그 끝을 움직인 시각으로 남긴다. 재생 중이면 지금과 같고,
+      // 잠들기 직전 움직임이 깬 뒤에야 읽혀도 깬 시각으로 남지 않는다
+      if (realSeconds > 0) {
+        noteAdvanced(
+          tracker,
+          now,
+          Math.min(now, tracker.lastPositionAt + realSeconds * 1000),
+        );
+      }
     }
   }
   tracker.lastPosition = position;
@@ -1033,16 +1041,18 @@ function samplePlayedPosition(rateOverride) {
 
 /**
  * 재생 위치가 앞으로 움직인 것을 남긴다. 멈춤 이벤트 없이(절전·로딩) 위치가 SESSION_TIMEOUT_MS 넘게 안 움직였다가 다시 움직이면
- * 그 뒤는 새 시청이라 표시해 둔다. 한 번도 움직이지 않았으면 영상에 들어온 시각부터 잰다(시작부터 로딩이 길었던 경우)
+ * 그 뒤는 새 시청이라 표시해 둔다. 한 번도 움직이지 않았으면 영상에 들어온 시각부터 잰다(시작부터 로딩이 길었던 경우).
+ * 공백은 위치를 읽은 시각으로 잰다. 깬 뒤 처음 읽을 때 알아채야 다시 재생을 누르는 순간 나눌 수 있다
  * @param {object} tracker - watchTracker
- * @param {number} now
+ * @param {number} now - 위치를 읽은 시각
+ * @param {number} advancedAt - 위치가 움직인 시각
  * @returns {void}
  */
-function noteAdvanced(tracker, now) {
+function noteAdvanced(tracker, now, advancedAt) {
   tracker.advancedSinceCheckpoint = true;
   const since = tracker.lastAdvancedAt ?? tracker.startedAt;
   if (now - since >= SESSION_TIMEOUT_MS) tracker.resumedAfterGap = true;
-  tracker.lastAdvancedAt = now;
+  tracker.lastAdvancedAt = advancedAt;
 }
 
 /**
