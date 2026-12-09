@@ -1033,19 +1033,15 @@ function samplePlayedPosition(rateOverride) {
 
 /**
  * 재생 위치가 앞으로 움직인 것을 남긴다. 멈춤 이벤트 없이(절전·로딩) 위치가 SESSION_TIMEOUT_MS 넘게 안 움직였다가 다시 움직이면
- * 그 뒤는 새 시청이라 표시해 둔다.
+ * 그 뒤는 새 시청이라 표시해 둔다. 한 번도 움직이지 않았으면 영상에 들어온 시각부터 잰다(시작부터 로딩이 길었던 경우)
  * @param {object} tracker - watchTracker
  * @param {number} now
  * @returns {void}
  */
 function noteAdvanced(tracker, now) {
   tracker.advancedSinceCheckpoint = true;
-  if (
-    tracker.lastAdvancedAt != null &&
-    now - tracker.lastAdvancedAt >= SESSION_TIMEOUT_MS
-  ) {
-    tracker.resumedAfterGap = true;
-  }
+  const since = tracker.lastAdvancedAt ?? tracker.startedAt;
+  if (now - since >= SESSION_TIMEOUT_MS) tracker.resumedAfterGap = true;
   tracker.lastAdvancedAt = now;
 }
 
@@ -1305,7 +1301,7 @@ function playbackAdvancedSinceCheckpoint(tracker) {
 }
 
 /**
- * 이번 체크포인트가 세션을 늘릴 재생인가(마지막 시청 시각을 지금으로 씀). 기록의 세션이 이미 닫혔으면 늘리지 않는다.
+ * 이번 체크포인트가 세션을 늘릴 재생인가(마지막 시청 시각을 씀). 기록의 세션이 이미 닫혔으면 늘리지 않는다.
  * 마지막 시청 뒤 10분이 지난 세션인지는 writeWatchCheckpoint가 따로 본다.
  * 숨은 탭은 기록 시청 시간이 백그라운드 상한 전일 때만 늘린다. 상한을 넘는 시간은 화면·리뷰·분석에 들어가지 않는다
  * @param {object} tracker - watchTracker
@@ -1345,8 +1341,16 @@ function writeWatchCheckpoint() {
   // 마지막 시청 뒤 10분이 지난 세션은 알람이 닫을 세션이라 늘리지 않는다. 절전에서 깬 직후처럼 알람보다 먼저 돌아도 되살리지 않는다
   const stale = playing && lastWatchedIsStale(now);
   if (stale) requestSessionTimeoutCheck();
-  const extend = playing && !stale;
-  if (extend) noteLastWatchedAt(now);
+  // 위치가 실제로 움직인 시각을 쓴다(못 읽으면 지금). 재생 중이면 방금 읽어 지금과 같고, 멈춘 뒤에는 멈춘 시각이다.
+  // 이 탭이 아는 값(다른 탭이 쓴 값 포함)보다 이르면 쓰지 않아 값이 뒤로 가지 않는다
+  const watchedAtMs = watchTracker.positionUnreadable
+    ? now
+    : (watchTracker.lastAdvancedAt ?? now);
+  const extend =
+    playing &&
+    !stale &&
+    (lastKnownWatchedAtMs == null || watchedAtMs > lastKnownWatchedAtMs);
+  if (extend) noteLastWatchedAt(watchedAtMs);
   watchTracker.advancedSinceCheckpoint = false;
   const entries = {
     [`${WATCH_CHECKPOINT_PREFIX}${target.eventId}`]: {
@@ -1356,7 +1360,7 @@ function writeWatchCheckpoint() {
     },
   };
   // 재생 중이면 세션이 마지막 재생 10분 뒤에 닫히도록 같은 쓰기에 남긴다
-  if (extend) entries.lastWatchedAt = new Date(now).toISOString();
+  if (extend) entries.lastWatchedAt = new Date(watchedAtMs).toISOString();
   if (currentTabId != null && watchTracker.videoId) {
     entries[`${TAB_WATCH_PREFIX}${currentTabId}`] = {
       videoId: watchTracker.videoId,
@@ -1417,7 +1421,8 @@ function stopTrackingOnIdentityChange(changes, area) {
 
 /**
  * 재는 기록의 세션이 닫히면(현재 세션이 비거나 다른 세션으로 바뀜) 그 기록을 계속 재생해도 세션을 늘리지 않는다.
- * 바뀌기 전 값이 이 기록의 세션일 때만 본다. 앞 세션이 닫혔다는 알림이 새 기록 뒤에 늦게 와도 새 세션은 그대로 늘린다
+ * 바뀌기 전 값이 이 기록의 세션일 때만 본다. 앞 세션이 닫혔다는 알림이 새 기록 뒤에 늦게 와도 새 세션은 그대로 늘린다.
+ * 앞 세션을 닫는 사이 시작된 세션은 잠깐 비었다가 되돌려지므로, 다시 이 기록의 세션이 되면 다시 늘린다(닫은 세션은 되돌리지 않는다)
  * @param {Object<string, {oldValue?: any, newValue?: any}>} changes
  * @param {string} area
  * @returns {void}
@@ -1429,6 +1434,11 @@ function noteSessionClosed(changes, area) {
   const { oldValue, newValue } = changes.currentSession;
   if (oldValue?.sessionId === sessionId && newValue?.sessionId !== sessionId) {
     watchTracker.sessionClosed = true;
+  } else if (
+    newValue?.sessionId === sessionId &&
+    oldValue?.sessionId !== sessionId
+  ) {
+    watchTracker.sessionClosed = false;
   }
 }
 
