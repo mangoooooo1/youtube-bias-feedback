@@ -1041,8 +1041,9 @@ function samplePlayedPosition(rateOverride) {
 
 /**
  * 재생 위치가 앞으로 움직인 것을 남긴다. 멈춤 이벤트 없이(절전·로딩) 위치가 SESSION_TIMEOUT_MS 넘게 안 움직였다가 다시 움직이면
- * 그 뒤는 새 시청이라 표시해 둔다. 한 번도 움직이지 않았으면 영상에 들어온 시각부터 잰다(시작부터 로딩이 길었던 경우).
- * 공백은 위치를 읽은 시각으로 잰다. 깬 뒤 처음 읽을 때 알아채야 다시 재생을 누르는 순간 나눌 수 있다
+ * 공백을 봤다고 표시한다. 한 번도 움직이지 않았으면 영상에 들어온 시각부터 잰다(시작부터 로딩이 길었던 경우).
+ * 공백은 위치를 읽은 시각으로 잰다. 깬 뒤 처음 읽을 때 알아채야 다시 재생을 누르는 순간 나눌 수 있다.
+ * 그때 읽은 움직임은 잠들기 직전 재생분일 수 있어, 그다음 읽기에서 또 움직여야 다시 재생된 것으로 본다
  * @param {object} tracker - watchTracker
  * @param {number} now - 위치를 읽은 시각
  * @param {number} advancedAt - 위치가 움직인 시각
@@ -1050,20 +1051,23 @@ function samplePlayedPosition(rateOverride) {
  */
 function noteAdvanced(tracker, now, advancedAt) {
   tracker.advancedSinceCheckpoint = true;
+  if (tracker.gapSeen) tracker.resumedAfterGap = true;
   const since = tracker.lastAdvancedAt ?? tracker.startedAt;
-  if (now - since >= SESSION_TIMEOUT_MS) tracker.resumedAfterGap = true;
+  if (now - since >= SESSION_TIMEOUT_MS) tracker.gapSeen = true;
   tracker.lastAdvancedAt = advancedAt;
 }
 
 /**
  * 위치가 10분 넘게 멈췄다 다시 움직인 기록을 새 시청으로 나눌 때인가. 앞 세션이 닫혔거나 다른 탭이 세션을 이어 두고 있을 때다.
- * 아직 닫히지 않은 오래된 세션 위에 새 기록을 만들면, 새 세션이 끝날 때까지 앞 세션이 닫히지 않는다
+ * 아직 닫히지 않은 오래된 세션 위에 새 기록을 만들면, 새 세션이 끝날 때까지 앞 세션이 닫히지 않는다.
+ * 재생을 누르면 공백을 본 것만으로 나누고, 체크포인트는 그 뒤 위치가 또 움직였을 때만 나눈다
  * @param {object} tracker - watchTracker
+ * @param {{onPlay?: boolean}} [options] - 재생 이벤트에서 부르면 onPlay
  * @returns {boolean}
  */
-function readyToSplitAfterGap(tracker) {
+function readyToSplitAfterGap(tracker, { onPlay = false } = {}) {
   return (
-    tracker.resumedAfterGap &&
+    (onPlay ? tracker.gapSeen : tracker.resumedAfterGap) &&
     (tracker.sessionClosed || !lastWatchedIsStale(Date.now()))
   );
 }
@@ -1077,7 +1081,7 @@ function startNewWatchIfIdle() {
   if (!watchTracker || watchTracker.segmentStartAt != null) return;
   if (
     Date.now() - lastPlayingAt(watchTracker) < SESSION_TIMEOUT_MS &&
-    !readyToSplitAfterGap(watchTracker)
+    !readyToSplitAfterGap(watchTracker, { onPlay: true })
   ) {
     return;
   }
@@ -1257,8 +1261,9 @@ function resetWatchTracker() {
     positionUnreadable: false,
     advancedSinceCheckpoint: false,
     sessionClosed: false,
-    // 위치가 마지막으로 앞으로 움직인 시각, 10분 넘게 멈췄다 다시 움직였는지(새 시청으로 나눌 대상)
+    // 위치가 마지막으로 앞으로 움직인 시각, 10분 넘게 멈췄다 움직인 것을 봤는지, 그 뒤 또 움직였는지(새 시청으로 나눌 대상)
     lastAdvancedAt: null,
+    gapSeen: false,
     resumedAfterGap: false,
   };
   attachVideoTracking();
@@ -1396,12 +1401,17 @@ function writeWatchCheckpoint() {
  * @returns {void}
  */
 function runWatchCheckpoint() {
-  if (
-    watchTracker?.segmentStartAt != null &&
-    readyToSplitAfterGap(watchTracker) &&
-    startNewWatch()
-  ) {
-    return;
+  const tracker = watchTracker;
+  if (tracker?.segmentStartAt != null) {
+    // 공백을 본 뒤에는 지금 위치부터 읽어, 다시 움직였으면 이번에 나눈다
+    if (
+      tracker.gapSeen &&
+      !tracker.resumedAfterGap &&
+      tracker.lastPosition != null
+    ) {
+      samplePlayedPosition();
+    }
+    if (readyToSplitAfterGap(tracker) && startNewWatch()) return;
   }
   writeWatchCheckpoint();
 }
