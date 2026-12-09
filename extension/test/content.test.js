@@ -2159,6 +2159,26 @@ describe("content.js 재생 위치가 10분 넘게 멈췄다 다시 움직이면
     expect(resumed).toMatchObject({ resumedFromEventId: first.eventId });
   });
 
+  it("깬 뒤 처음 읽은 움직임이 잠들기 직전 것뿐이고 재생 상태로 위치가 멈춰 있으면(로딩), 앞 세션이 닫혀도 새 기록을 만들지 않고 위치가 다시 움직일 때 나눈다", async () => {
+    const { el, sessionId } = await watchTwoMinutes();
+    const [first] = browser.recordsOf("AAAA");
+
+    // 마지막으로 읽은 뒤 0.2초 더 재생하다 잠들고, 깬 뒤 멈춤 없이 로딩만 한다
+    sleepFor(el, 12 * MINUTE);
+    el.currentTime = el.currentTime + 0.2;
+    setPositionRate(el, 0);
+    await checkpoints(1);
+    await alarm();
+    await checkpoints(3);
+    expect(browser.recordsOf("AAAA")).toHaveLength(1);
+
+    setPositionRate(el, 1);
+    await checkpoints(1);
+    const [, resumed] = browser.recordsOf("AAAA");
+    expect(resumed).toMatchObject({ resumedFromEventId: first.eventId });
+    expect(browser.storage.dump().currentSession.sessionId).not.toBe(sessionId);
+  });
+
   it("10분보다 짧게 잠들었으면 깬 뒤 그대로 마지막 시청 시각을 쓰고 새 기록을 만들지 않는다", async () => {
     const { el } = await watchTwoMinutes();
 
