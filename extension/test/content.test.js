@@ -1944,6 +1944,19 @@ describe("content.js 재생 중에는 세션을 닫지 않는다 — 체크포�
     expect(await section.nextCheckpoint()).toBe(iso(15000));
   });
 
+  it("절전할 때 멈춤 없이 잠들고 깰 때 멈춰도(10분보다 짧은 절전) 깬 시각이 아니라 잠들기 직전 시각을 쓴다", async () => {
+    const section = await loadSessionExtendSection();
+    const video = section.startVideo();
+    video.position += 10;
+    await section.nextCheckpoint(); // 10초
+
+    // 마지막으로 읽은 뒤 0.2초 더 재생하다 잠들고 3분 뒤 깨어 멈춘다. 깬 뒤 처음 읽은 위치는 그 0.2초만큼 앞서 있다
+    vi.setSystemTime(Date.now() + 3 * 60 * 1000);
+    video.position += 0.2;
+    pausePlaying(video);
+    expect(await section.nextCheckpoint()).toBe(iso(10200));
+  });
+
   it("다른 탭이 더 늦은 마지막 시청 시각을 써 뒀으면 멈춘 시각으로 덮지 않는다", async () => {
     const section = await loadSessionExtendSection();
     const video = section.startVideo();
@@ -2117,6 +2130,24 @@ describe("content.js 재생 위치가 10분 넘게 멈췄다 다시 움직이면
 
     sleepFor(el, 12 * MINUTE);
     await checkpoints(1);
+    pausePlaying(el);
+    await alarm();
+    await checkpoints(1);
+    expect(browser.recordsOf("AAAA")).toHaveLength(1);
+
+    startPlaying(el);
+    await flushPendingMicrotasks(50);
+    const [, resumed] = browser.recordsOf("AAAA");
+    expect(resumed).toMatchObject({ resumedFromEventId: first.eventId });
+  });
+
+  it("깰 때 멈추고 앞 세션이 닫힌 뒤 다시 재생하면, 깬 뒤 읽은 움직임이 잠들기 직전 것이어도 누르는 순간 새 기록으로 나눈다", async () => {
+    const { el } = await watchTwoMinutes();
+    const [first] = browser.recordsOf("AAAA");
+
+    // 마지막으로 읽은 뒤 0.2초 더 재생하다 잠들고, 깰 때 멈춘다
+    sleepFor(el, 12 * MINUTE);
+    el.currentTime = el.currentTime + 0.2;
     pausePlaying(el);
     await alarm();
     await checkpoints(1);
