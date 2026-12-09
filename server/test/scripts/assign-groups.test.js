@@ -1,6 +1,10 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterAll } from "vitest";
 import { createRequire } from "node:module";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
 
 const require = createRequire(import.meta.url);
 const {
@@ -8,6 +12,13 @@ const {
   median,
   smd,
   assignWave,
+  parseArgs,
+  parseResultCsv,
+  isInsideRepo,
+  readToolVersion,
+  toResultCsv,
+  formatSummary,
+  run,
 } = require("../../scripts/assign-groups.js");
 
 const sha256 = (text) => crypto.createHash("sha256").update(text).digest("hex");
@@ -510,5 +521,544 @@ describe("assignWave — 입력·앞 차수 검사", () => {
         previous: [...wave1.slice(1), { ...wave1[0], group: "TEST-EXP" }],
       }),
     ).toThrow("집단이 EXP·CON이 아닌 줄 1개");
+  });
+});
+
+// ---- CLI 입출력: 모두 임시 폴더에서 돌린다 ----
+
+const SCRIPT_PATH = require.resolve("../../scripts/assign-groups.js");
+const REAL_REPO = path.resolve(path.dirname(SCRIPT_PATH), "..", "..");
+const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "vl-assign-"));
+afterAll(() => fs.rmSync(TMP_ROOT, { recursive: true, force: true }));
+
+const newDir = (name) => fs.mkdtempSync(path.join(TMP_ROOT, `${name}-`));
+const toInputCsv = (people) =>
+  ["id,age,hours", ...people.map((p) => `${p.id},${p.age},${p.hours}`)].join(
+    "\n",
+  ) + "\n";
+const writeInput = (dir, people) => {
+  const file = path.join(dir, "input.csv");
+  fs.writeFileSync(file, toInputCsv(people));
+  return file;
+};
+const COMMIT = "c".repeat(40);
+const deps = (extra = {}) => ({
+  readVersion: () => ({ commit: COMMIT, matchesHead: true }),
+  now: () => new Date("2026-12-14T00:00:00.000Z"),
+  ...extra,
+});
+const args = ({ wave, seed, input, out, prev = [] }) => [
+  "--wave",
+  String(wave),
+  "--seed",
+  seed,
+  "--in",
+  input,
+  ...prev.flatMap((p) => ["--prev", p]),
+  "--out",
+  out,
+];
+
+describe("parseArgs", () => {
+  it("필수 인자와 여러 번 쓴 --prev, --옵션=값 형식을 읽는다", () => {
+    expect(
+      parseArgs([
+        "--wave",
+        "3",
+        "--seed",
+        "1003",
+        "--in",
+        "a.csv",
+        "--prev",
+        "w1.csv",
+        "--prev=w2.csv",
+        "--out",
+        "o",
+      ]),
+    ).toEqual({
+      wave: 3,
+      seed: "1003",
+      input: "a.csv",
+      out: "o",
+      prev: ["w1.csv", "w2.csv"],
+    });
+  });
+
+  it("--prev가 없으면 빈 목록이다", () => {
+    expect(
+      parseArgs(["--wave", "1", "--seed", "1", "--in", "a", "--out", "o"]).prev,
+    ).toEqual([]);
+  });
+
+  it("빠진 필수 인자를 모두 알리고 사용법을 보여 준다", () => {
+    expect(() => parseArgs([])).toThrow(
+      "인자에 문제가 있습니다: --wave 없음, --seed 없음, --in 없음, --out 없음\n사용법:",
+    );
+  });
+
+  it("같은 필수 인자를 두 번 쓰면 마지막 값을 쓰지 않고 멈춘다", () => {
+    expect(() =>
+      parseArgs([
+        "--wave",
+        "1",
+        "--wave",
+        "2",
+        "--seed",
+        "1",
+        "--in",
+        "a",
+        "--out",
+        "o",
+      ]),
+    ).toThrow("--wave 2번 씀");
+  });
+
+  it.each([
+    ["0", "1", "--wave는 1 이상의 정수"],
+    ["1.5", "1", "--wave는 1 이상의 정수"],
+    ["01", "1", "--wave는 1 이상의 정수"],
+    ["1", "1001a", "--seed는 숫자만"],
+  ])("--wave %s --seed %s는 형식 오류다", (wave, seed, message) => {
+    expect(() =>
+      parseArgs(["--wave", wave, "--seed", seed, "--in", "a", "--out", "o"]),
+    ).toThrow(message);
+  });
+
+  it.each([
+    ["모르는 옵션", ["--seeds", "1"]],
+    ["위치 인자", ["input.csv"]],
+    ["값이 빠진 옵션", ["--in"]],
+    ["값 자리에 다른 옵션", ["--in", "--out", "o"]],
+  ])("%s는 읽지 못했다고 알리고 원래 오류를 cause로 남긴다", (_l, argv) => {
+    let error;
+    try {
+      parseArgs(argv);
+    } catch (err) {
+      error = err;
+    }
+    expect(error.message).toContain("인자를 읽지 못했습니다");
+    expect(error.message).toContain("사용법:");
+    expect(error.cause).toBeInstanceOf(Error);
+  });
+});
+
+describe("toResultCsv · parseResultCsv", () => {
+  it("번호 순(숫자 기준)으로 쓰고, 다시 읽으면 같은 배정이 나온다", () => {
+    const { assignments } = assignWave({
+      wave: 1,
+      seed: "1001",
+      participants: [...FIXED, person("1-10", 26, 9), person("1-2", 20, 1)],
+    });
+
+    const text = toResultCsv(assignments);
+
+    const lines = text.split("\n");
+    expect(lines[0]).toBe("wave,id,age,hours,stratum,order,group");
+    expect(lines.slice(1, -1).map((l) => l.split(",")[1])).toEqual([
+      "1-01",
+      "1-02",
+      "1-2",
+      "1-03",
+      "1-04",
+      "1-05",
+      "1-06",
+      "1-07",
+      "1-08",
+      "1-10",
+    ]);
+    expect(text.endsWith("\n")).toBe(true);
+    expect(
+      parseResultCsv(text, "result.csv").sort((a, b) => a.order - b.order),
+    ).toEqual(assignments);
+  });
+
+  it("헤더가 다르거나 비어 있으면 파일 이름과 함께 멈춘다", () => {
+    expect(() => parseResultCsv("id,age,hours\n1-01,23,10", "w1.csv")).toThrow(
+      "w1.csv: 1번째 줄이 wave,id,age,hours,stratum,order,group 헤더가 아니라",
+    );
+    expect(() => parseResultCsv("\n", "w1.csv")).toThrow(
+      "w1.csv: 파일이 비어 있습니다",
+    );
+  });
+
+  it("문제가 있는 줄을 파일 이름과 원본 줄 번호로 한 번에 알린다", () => {
+    const text = [
+      "wave,id,age,hours,stratum,order,group",
+      "1,1-01,23,10,1,1,EXP",
+      "x,1-02,23,10,1,2,CON",
+      "1,2026-01-03,23,10,1,3,EXP",
+      "1,1-04,17,10,5,0,TEST-EXP",
+      "1,1-05,23,169,1,5,CON",
+      "1,1-06,23,10,1,6",
+      "1,1-07,,10,1,7,EXP",
+    ].join("\r\n");
+
+    expect(() => parseResultCsv(text, "w1.csv")).toThrow(
+      "w1.csv에 문제가 있어 배정하지 않았습니다: 3번째 줄(차수), 4번째 줄(번호 형식), 5번째 줄(나이, 층, 줄 순서, 집단), 6번째 줄(시간), 7번째 줄(칸 6개), 8번째 줄(빈 칸)",
+    );
+  });
+});
+
+describe("isInsideRepo", () => {
+  it("실제 저장소 기준으로 저장소 안 파일·저장소 자신은 안, 임시 폴더는 밖이다", () => {
+    expect(isInsideRepo(REAL_REPO, path.join(REAL_REPO, "package.json"))).toBe(
+      true,
+    );
+    expect(isInsideRepo(REAL_REPO, REAL_REPO)).toBe(true);
+    expect(isInsideRepo(REAL_REPO, TMP_ROOT)).toBe(false);
+  });
+
+  it("이름이 ..로 시작하는 저장소 안 폴더를 밖으로 잘못 보지 않는다", () => {
+    const repo = newDir("repo");
+    const dotted = path.join(repo, "..data");
+    fs.mkdirSync(dotted);
+    const sibling = newDir("sibling");
+
+    expect(isInsideRepo(repo, dotted)).toBe(true);
+    expect(isInsideRepo(repo, sibling)).toBe(false);
+  });
+});
+
+describe("readToolVersion — 임시 git 저장소", () => {
+  // Windows에서는 git 실행 한 번에 0.3초 가까이 걸려 기본 제한 시간(5초)에 닿을 수 있다
+  const GIT_TIMEOUT = 20_000;
+  // 임시 저장소라 개인 git 설정(서명·줄바꿈 변환)을 따르지 않는다
+  const git = (cwd, ...gitArgs) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=vitest",
+        "-c",
+        "user.email=vitest@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.autocrlf=false",
+        ...gitArgs,
+      ],
+      { cwd, stdio: "ignore" },
+    );
+
+  it(
+    "저장소가 아니거나 커밋이 없으면 커밋 번호를 알 수 없다",
+    () => {
+      const plain = newDir("plain");
+      const empty = newDir("empty-repo");
+      git(empty, "init", "-q");
+      fs.writeFileSync(path.join(empty, "tool.js"), "a\n");
+
+      expect(readToolVersion(plain, "tool.js")).toEqual({
+        commit: null,
+        matchesHead: false,
+      });
+      expect(readToolVersion(empty, "tool.js")).toEqual({
+        commit: null,
+        matchesHead: false,
+      });
+    },
+    GIT_TIMEOUT,
+  );
+
+  it(
+    "도구 파일이 HEAD와 같을 때만 matchesHead이고, 고치거나 커밋하지 않은 파일이면 아니다",
+    () => {
+      const repo = newDir("git-repo");
+      git(repo, "init", "-q");
+      const tool = path.join(repo, "tool.js");
+      fs.writeFileSync(tool, "a\n");
+      git(repo, "add", "tool.js");
+      git(repo, "commit", "-q", "-m", "init");
+      const head = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repo,
+        encoding: "utf8",
+      }).trim();
+
+      expect(readToolVersion(repo, "tool.js")).toEqual({
+        commit: head,
+        matchesHead: true,
+      });
+      fs.writeFileSync(tool, "b\n");
+      expect(readToolVersion(repo, "tool.js").matchesHead).toBe(false);
+      git(repo, "add", "tool.js");
+      expect(readToolVersion(repo, "tool.js").matchesHead).toBe(false);
+      fs.writeFileSync(path.join(repo, "new.js"), "c\n");
+      expect(readToolVersion(repo, "new.js")).toEqual({
+        commit: head,
+        matchesHead: false,
+      });
+    },
+    GIT_TIMEOUT,
+  );
+});
+
+describe("run — 1→2→3차수", () => {
+  it("차수마다 result.csv·record.json을 만들고, 앞 차수 결과를 이어 받아 누적 인원 차이를 1명 이하로 둔다", () => {
+    const base = newDir("waves");
+    const people = {
+      1: makeWave(1, 9, makeRandom(21)),
+      2: makeWave(2, 8, makeRandom(22)),
+      3: makeWave(3, 7, makeRandom(23)),
+    };
+    const dirs = {};
+    const inputs = {};
+    for (const w of [1, 2, 3]) {
+      dirs[w] = path.join(base, `wave${w}`);
+      fs.mkdirSync(dirs[w]);
+      inputs[w] = writeInput(dirs[w], people[w]);
+    }
+    const toolSha = sha256(fs.readFileSync(SCRIPT_PATH));
+
+    const outputs = [];
+    let previous = [];
+    for (const w of [1, 2, 3]) {
+      const seed = `100${w}`;
+      const output = run(
+        args({
+          wave: w,
+          seed,
+          input: inputs[w],
+          out: dirs[w],
+          prev: outputs.map((o) => o.resultPath),
+        }),
+        deps(),
+      );
+
+      const resultText = fs.readFileSync(output.resultPath, "utf8");
+      const recordText = fs.readFileSync(output.recordPath, "utf8");
+      const expected = assignWave({
+        wave: w,
+        seed,
+        participants: people[w],
+        previous,
+      });
+      expect(output.resultPath).toBe(path.join(dirs[w], "result.csv"));
+      expect(resultText).toBe(toResultCsv(expected.assignments));
+      expect(JSON.parse(recordText)).toEqual(output.record);
+      expect(output.record).toMatchObject({
+        wave: w,
+        seed,
+        createdAt: "2026-12-14T00:00:00.000Z",
+        tool: {
+          path: "server/scripts/assign-groups.js",
+          commit: COMMIT,
+          sha256: toolSha,
+          node: process.version,
+        },
+        boundaries: expected.boundaries,
+        strataOrder: expected.strataOrder,
+        start: expected.start,
+        counts: expected.counts,
+        smd: expected.smd,
+        files: {
+          input: {
+            name: "input.csv",
+            sha256: sha256(fs.readFileSync(inputs[w])),
+            rows: people[w].length,
+          },
+          result: {
+            name: "result.csv",
+            sha256: sha256(fs.readFileSync(output.resultPath)),
+            rows: people[w].length,
+          },
+        },
+      });
+      expect(output.record.method.order).toContain("<시드>:<번호>");
+      // 앞 차수 결과 해시가 그 차수 기록의 결과 해시와 이어진다
+      expect(output.record.files.previous).toEqual(
+        outputs.map((o, i) => ({
+          name: "result.csv",
+          sha256: o.record.files.result.sha256,
+          rows: people[i + 1].length,
+          waves: [i + 1],
+        })),
+      );
+      // JSON은 Windows 경로의 \를 \\로 쓰므로, 어느 형식이든 남는 폴더 이름으로 확인한다
+      expect(recordText).not.toContain(path.basename(base));
+      expect(diff(output.record.counts.cumulative)).toBeLessThanOrEqual(1);
+
+      outputs.push(output);
+      previous = [...previous, ...parseResultCsv(resultText, "result.csv")];
+    }
+    expect(outputs[2].record.counts.cumulative).toEqual({ EXP: 12, CON: 12 });
+  });
+});
+
+describe("run — 쓰기 전에 멈추는 경우", () => {
+  const listFiles = (dir) => fs.readdirSync(dir).sort();
+
+  it("입력·앞 차수 결과·출력 폴더가 없으면 모두 알린다", () => {
+    const dir = newDir("missing");
+    const notDir = path.join(dir, "file.txt");
+    fs.writeFileSync(notDir, "x");
+
+    expect(() =>
+      run(
+        args({
+          wave: 2,
+          seed: "1",
+          input: path.join(dir, "no-input.csv"),
+          prev: [path.join(dir, "no-prev.csv")],
+          out: path.join(dir, "no-out"),
+        }),
+        deps(),
+      ),
+    ).toThrow(
+      /입력 파일이 없습니다: .*no-input\.csv\n앞 차수 결과 파일이 없습니다: .*no-prev\.csv\n출력 폴더가 없습니다: .*no-out/,
+    );
+    expect(() =>
+      run(args({ wave: 1, seed: "1", input: notDir, out: notDir }), deps()),
+    ).toThrow("출력 폴더가 없습니다");
+  });
+
+  it.each([
+    ["--in", "in"],
+    ["--prev", "prev"],
+    ["--out", "out"],
+    ["이름이 ..로 시작하는 저장소 안 폴더", "dotted"],
+  ])("%s가 저장소 안이면 아무것도 쓰지 않는다", (_l, where) => {
+    const repo = newDir("fake-repo");
+    const insideDir = path.join(repo, where === "dotted" ? "..data" : "data");
+    fs.mkdirSync(insideDir);
+    const outside = newDir("outside");
+    const insideInput = writeInput(insideDir, FIXED);
+    const outsideInput = writeInput(outside, FIXED);
+    const insidePrev = path.join(insideDir, "result.csv");
+    fs.writeFileSync(insidePrev, "x");
+
+    const argv = args({
+      wave: where === "prev" ? 2 : 1,
+      seed: "1",
+      input: ["in", "dotted"].includes(where) ? insideInput : outsideInput,
+      prev: where === "prev" ? [insidePrev] : [],
+      out: where === "out" ? insideDir : outside,
+    });
+
+    expect(() => run(argv, deps({ repoRoot: repo }))).toThrow(
+      "저장소 안 경로는 쓰지 않습니다",
+    );
+    expect(listFiles(outside)).toEqual(["input.csv"]);
+    expect(listFiles(insideDir)).toEqual(["input.csv", "result.csv"]);
+    expect(fs.readFileSync(insidePrev, "utf8")).toBe("x");
+  });
+
+  it.each(["result.csv", "record.json"])(
+    "출력 폴더에 %s가 이미 있으면 덮어쓰지 않고 다른 파일도 만들지 않는다",
+    (existing) => {
+      const dir = newDir("existing");
+      const input = writeInput(dir, FIXED);
+      fs.writeFileSync(path.join(dir, existing), "keep");
+
+      expect(() =>
+        run(args({ wave: 1, seed: "1001", input, out: dir }), deps()),
+      ).toThrow("이미 있는 파일은 덮어쓰지 않습니다");
+      expect(listFiles(dir)).toEqual(["input.csv", existing].sort());
+      expect(fs.readFileSync(path.join(dir, existing), "utf8")).toBe("keep");
+    },
+  );
+
+  it("git으로 커밋을 확인할 수 없거나 도구 파일이 커밋과 다르면 배정하지 않는다", () => {
+    const dir = newDir("version");
+    const input = writeInput(dir, FIXED);
+    const argv = args({ wave: 1, seed: "1001", input, out: dir });
+
+    expect(() =>
+      run(
+        argv,
+        deps({ readVersion: () => ({ commit: null, matchesHead: false }) }),
+      ),
+    ).toThrow("git으로 도구 커밋 번호를 확인할 수 없어 배정하지 않았습니다");
+    expect(() =>
+      run(
+        argv,
+        deps({ readVersion: () => ({ commit: COMMIT, matchesHead: false }) }),
+      ),
+    ).toThrow(
+      "server/scripts/assign-groups.js가 커밋 ccccccc의 내용과 달라 배정하지 않았습니다",
+    );
+    expect(listFiles(dir)).toEqual(["input.csv"]);
+  });
+
+  it("입력이나 앞 차수 결과에 문제가 있으면 파일을 만들지 않는다", () => {
+    const dir = newDir("bad-files");
+    const input = writeInput(dir, [person("1-01", 23, 10)]);
+    const badPrev = path.join(dir, "result.csv");
+    fs.writeFileSync(badPrev, "wave,id,age,hours,stratum,order,group\n1,1-01");
+    const out = newDir("bad-files-out");
+
+    expect(() => run(args({ wave: 2, seed: "2", input, out }), deps())).toThrow(
+      "입력 파일에 문제가 있어 배정하지 않았습니다",
+    );
+    expect(() =>
+      run(
+        args({
+          wave: 2,
+          seed: "2",
+          input: writeInput(newDir("w2"), [person("2-01", 23, 10)]),
+          prev: [badPrev],
+          out,
+        }),
+        deps(),
+      ),
+    ).toThrow("result.csv에 문제가 있어 배정하지 않았습니다: 2번째 줄(칸 2개)");
+    expect(listFiles(out)).toEqual([]);
+  });
+
+  it("record.json 쓰기가 실패하면 먼저 쓴 result.csv도 지운다", () => {
+    const dir = newDir("write-fail");
+    const input = writeInput(dir, FIXED);
+    const writeFile = (file, data, options) => {
+      if (path.basename(file) === "record.json") {
+        throw new Error("디스크 공간 부족");
+      }
+      fs.writeFileSync(file, data, options);
+    };
+
+    expect(() =>
+      run(
+        args({ wave: 1, seed: "1001", input, out: dir }),
+        deps({ writeFile }),
+      ),
+    ).toThrow("디스크 공간 부족");
+    expect(listFiles(dir)).toEqual(["input.csv"]);
+  });
+});
+
+describe("formatSummary", () => {
+  const paths = {
+    resultPath: "C:/w1/result.csv",
+    recordPath: "C:/w1/record.json",
+  };
+
+  it("시드·시작 집단·경계·층별 인원·누적 인원·SMD(소수 셋째 자리)를 한눈에 보여 준다", () => {
+    const summary = formatSummary(
+      assignWave({ wave: 1, seed: "1001", participants: FIXED }),
+      paths,
+    );
+
+    expect(summary).toBe(
+      [
+        "1차수 배정 완료(시드 1001, 시작 EXP: 1차수라 시드로 정함)",
+        "구간 경계: 나이 23.5 이하, 시간 7 이하가 낮은 구간",
+        "층별 인원(EXP/CON): 1층 1/0, 2층 1/2, 3층 1/2, 4층 1/0",
+        "인원: 이번 차수 EXP 4, CON 4 / 누적 EXP 4, CON 4",
+        "SMD(EXP−CON): 이번 차수 나이 -0.201, 시간 0.074 / 누적 나이 -0.201, 시간 0.074",
+        "저장: C:/w1/result.csv",
+        "      C:/w1/record.json",
+      ].join("\n"),
+    );
+  });
+
+  it("SMD를 계산할 수 없으면 계산 불가로 보여 준다", () => {
+    const summary = formatSummary(
+      assignWave({
+        wave: 1,
+        seed: "1",
+        participants: [person("1-01", 23, 10)],
+      }),
+      paths,
+    );
+
+    expect(summary).toContain("이번 차수 나이 계산 불가, 시간 계산 불가");
   });
 });
