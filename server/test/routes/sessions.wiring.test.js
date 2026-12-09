@@ -96,6 +96,21 @@ function basePayload(overrides = {}) {
   };
 }
 
+// when에 맞는 쓰기만 실패시키고 run을 실행한다. 서버 파일은 Node require로 불러와 vi.mock이 닿지 않아 DB에서 오류를 낸다
+async function withFailingWrite(when, run) {
+  db.exec(
+    `CREATE TEMP TRIGGER vitest_fail_write ${when} BEGIN SELECT RAISE(ABORT, 'injected'); END`,
+  );
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const res = await run();
+    return { res, logs: errorSpy.mock.calls.map((args) => args.join(" ")) };
+  } finally {
+    db.exec("DROP TRIGGER IF EXISTS temp.vitest_fail_write");
+    errorSpy.mockRestore();
+  }
+}
+
 describe("실제 server/routes/sessions.js 라우터 배선", () => {
   it("POST /api/sessions — 파일을 그대로 로드해도 정상 저장된다", async () => {
     const res = await request(app).post("/api/sessions").send(basePayload());
@@ -247,6 +262,21 @@ describe("실제 server/routes/sessions.js 라우터 배선", () => {
     expect(db.prepare("SELECT COUNT(*) AS c FROM sessions").get().c).toBe(1);
   });
 
+  // 확장은 409면 저장된 것으로 확정해 다시 보내지 않는다
+  it("POST /api/sessions — 중복이 아닌 DB 오류는 409가 아니라 500이라 확장이 다음에 다시 보낸다", async () => {
+    const { res, logs } = await withFailingWrite(
+      "BEFORE INSERT ON sessions",
+      () => request(app).post("/api/sessions").send(basePayload()),
+    );
+
+    expect(res.status).toBe(500);
+    expect(res.body.code).not.toBe("DUPLICATE_SESSION");
+    expect(logs).toContainEqual(
+      expect.stringMatching(/^\[Error\] .*: injected/),
+    );
+    expect(db.prepare("SELECT COUNT(*) AS c FROM sessions").get().c).toBe(0);
+  });
+
   it("PATCH /api/sessions/:sessionId/feedback-viewed — 실제 파일에 라우트가 등록돼 응답한다", async () => {
     await request(app).post("/api/sessions").send(basePayload());
     const res = await request(app)
@@ -272,6 +302,32 @@ describe("실제 server/routes/sessions.js 라우터 배선", () => {
       .get("wiring-s1");
     expect(row.feedbackConfirmedAt).not.toBeNull();
   });
+
+  it.each([
+    ["feedback-viewed", "feedbackViewedAt"],
+    ["feedback-confirmed", "feedbackConfirmedAt"],
+  ])(
+    "PATCH /api/sessions/:sessionId/%s — 등록된 다른 참여자가 보내면 404이고 시각을 남기지 않는다",
+    async (route, column) => {
+      db.prepare(
+        `INSERT OR IGNORE INTO participants (anonymousId, group_code, installDate)
+         VALUES ('other-user', 'EXP', '2020-01-01T00:00:00+09:00')`,
+      ).run();
+      await request(app).post("/api/sessions").send(basePayload());
+      const res = await request(app)
+        .patch(`/api/sessions/wiring-s1/${route}`)
+        .send({ anonymousId: "other-user" });
+
+      expect(res.status).toBe(404);
+      // 미들웨어의 404(등록되지 않은 참여자)가 아니라 핸들러의 404다
+      expect(res.body.message).toBe("세션을 찾을 수 없습니다.");
+      expect(
+        db
+          .prepare(`SELECT ${column} AS at FROM sessions WHERE sessionId = ?`)
+          .get("wiring-s1").at,
+      ).toBeNull();
+    },
+  );
 
   it("등록되지 않은 경로는 404 — 예기치 않은 라우트가 실수로 노출되지 않았는지 확인", async () => {
     const res = await request(app).get("/api/sessions/wiring-s1/no-such-route");
@@ -1043,5 +1099,93 @@ describe("POST /api/sessions — 오늘 리뷰 생성 결과를 세션 행에 �
       source: null,
       promptVersion: null,
     });
+  });
+
+  it("오늘 리뷰 저장 중 DB 오류가 나도 세션은 저장되고, 응답에 리뷰가 없으며 알림 시각을 비운다", async () => {
+    geminiResponses.push(geminiOk("게임", "오늘은 게임 영상을 보셨네요."));
+    insertTodayVideos("wiring-user", "gen-fail-s1");
+
+    const { res, logs } = await withFailingWrite(
+      "BEFORE INSERT ON today_review_versions",
+      () =>
+        request(app)
+          .post("/api/sessions")
+          .send(
+            basePayload({
+              sessionId: "gen-fail-s1",
+              endTime: new Date().toISOString(),
+              feedbackNotifiedAt: new Date().toISOString(),
+            }),
+          ),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.todayReview).toBeNull();
+    expect(logs).toContain("[sessions] 오늘 리뷰 생성 오류: injected");
+    expect(sessionRow("gen-fail-s1")).toMatchObject({
+      llmStatus: null,
+      review: null,
+    });
+    expect(notifiedAt("gen-fail-s1")).toBeNull();
+  });
+
+  it("세션 행에 리뷰 기록이 실패해도 200이고, 리뷰는 응답에 실리며 이력에는 그 sessionId로 남는다", async () => {
+    geminiResponses.push(geminiOk("게임", "오늘은 게임 영상을 보셨네요."));
+    insertTodayVideos("wiring-user", "rec-fail-s1");
+
+    const { res, logs } = await withFailingWrite(
+      "BEFORE UPDATE OF llmStatus ON sessions",
+      () =>
+        request(app)
+          .post("/api/sessions")
+          .send(
+            basePayload({
+              sessionId: "rec-fail-s1",
+              endTime: new Date().toISOString(),
+            }),
+          ),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.todayReview.review).toBe(
+      "오늘은 게임 영상을 보셨네요.",
+    );
+    expect(logs).toContain(
+      "[sessions] 오늘 리뷰 생성 오류: 세션 행 기록 실패 injected",
+    );
+    expect(sessionRow("rec-fail-s1")).toMatchObject({
+      llmStatus: null,
+      review: null,
+    });
+    expect(
+      db
+        .prepare("SELECT review FROM today_review_versions WHERE sessionId = ?")
+        .all("rec-fail-s1"),
+    ).toEqual([{ review: "오늘은 게임 영상을 보셨네요." }]);
+  });
+
+  it("알림 시각 비우기가 실패해도 세션은 저장되고 200으로 응답한다", async () => {
+    // 오늘 본 영상 기록이 없어 리뷰가 생기지 않으므로 알림 시각을 비우는 경로를 탄다
+    const sentNotifiedAt = new Date().toISOString();
+
+    const { res, logs } = await withFailingWrite(
+      "BEFORE UPDATE OF feedbackNotifiedAt ON sessions",
+      () =>
+        request(app)
+          .post("/api/sessions")
+          .send(
+            basePayload({
+              sessionId: "clear-fail-s1",
+              endTime: new Date().toISOString(),
+              feedbackNotifiedAt: sentNotifiedAt,
+            }),
+          ),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.todayReview).toBeNull();
+    expect(logs).toContain("[sessions] 알림 시각 정리 실패: injected");
+    // 비우지 못한 알림 시각은 그대로 남는다
+    expect(notifiedAt("clear-fail-s1")).toBe(sentNotifiedAt);
   });
 });
