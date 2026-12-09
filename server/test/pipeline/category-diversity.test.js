@@ -221,6 +221,72 @@ describe("getCategoryName", () => {
   });
 });
 
+// 업로더가 고를 수 있는 15개(미국 기준, 다른 나라는 29를 뺀 14개)와 화면 이름
+const ASSIGNABLE_NAMES = {
+  1: "영화 & 애니메이션",
+  2: "자동차 & 차량",
+  10: "음악",
+  15: "애완동물 & 동물",
+  17: "스포츠",
+  19: "여행 & 이벤트",
+  20: "게임",
+  22: "인물 & 블로그",
+  23: "코미디",
+  24: "엔터테인먼트",
+  25: "뉴스 & 정치",
+  26: "노하우 & 스타일",
+  27: "교육",
+  28: "과학 & 기술",
+  29: "비영리 & 사회운동",
+};
+// YouTube 카테고리 목록에는 있지만 영상에 붙일 수 없는 ID
+const NON_ASSIGNABLE_IDS = [
+  18,
+  21,
+  ...Array.from({ length: 15 }, (_, i) => 30 + i),
+];
+
+describe("카테고리 15개 + 기타", () => {
+  it("업로더가 고를 수 있는 15개 ID는 각자 다른 이름이다", () => {
+    for (const [id, name] of Object.entries(ASSIGNABLE_NAMES)) {
+      expect(getCategoryName(id)).toBe(name);
+      expect(getCategoryName(Number(id))).toBe(name);
+    }
+    expect(new Set(Object.values(ASSIGNABLE_NAMES)).size).toBe(15);
+  });
+
+  it("업로더가 고를 수 없는 ID(18, 21, 30~44)는 모두 '기타'다", () => {
+    expect(NON_ASSIGNABLE_IDS.map((id) => getCategoryName(id))).toEqual(
+      NON_ASSIGNABLE_IDS.map(() => "기타"),
+    );
+    expect(NON_ASSIGNABLE_IDS.map((id) => getCategoryName(String(id)))).toEqual(
+      NON_ASSIGNABLE_IDS.map(() => "기타"),
+    );
+  });
+
+  it("34는 이름이 같은 23('코미디')에 합쳐지지 않고 '기타'로 묶인다", () => {
+    expect(calculateDistribution([23, 34])).toEqual({ 코미디: 0.5, 기타: 0.5 });
+  });
+
+  it("시간 가중 분포에서도 44는 19('여행 & 이벤트')에 합쳐지지 않고 '기타'다", () => {
+    expect(
+      calculateWeightedDistribution([
+        { categoryId: 19, weight: 100 },
+        { categoryId: 44, weight: 300 },
+      ]),
+    ).toEqual({ "여행 & 이벤트": 0.25, 기타: 0.75 });
+  });
+
+  it("ID 1~44가 모두 나와도 범주는 15개 이름 + 기타뿐이고 엔트로피는 4 이하다", () => {
+    const ids = Array.from({ length: 44 }, (_, i) => i + 1);
+    const distribution = calculateDistribution(ids, { round: false });
+    expect(Object.keys(distribution).sort()).toEqual(
+      [...Object.values(ASSIGNABLE_NAMES), "기타"].sort(),
+    );
+    expect(calculateEntropy(distribution)).toBeLessThanOrEqual(4);
+  });
+});
+
 describe("isValidWatch — 민감도 분석용 상대 기준 옵션", () => {
   // 30초 미만이라 상대 기준만으로 판정되는 영상(길이 100초)
   const watch = (watchedSeconds) => ({ watchedSeconds, durationSeconds: 100 });
