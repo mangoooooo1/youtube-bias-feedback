@@ -170,6 +170,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(() => sendResponse(null));
     return true;
   }
+  // content가 마지막 시청 뒤 10분이 지난 세션을 찾으면(절전에서 깬 직후 등) 알람을 기다리지 않고 같은 검사를 한다
+  if (message?.type === "check-session-timeout") {
+    runSessionTimeoutCheck();
+    return;
+  }
   // 팝업이 등록 직후와 알림 테스트 버튼에서 맡긴다. 띄울지는 집단을 보고 여기서 정한다
   if (message?.type === "send-setup-notification") {
     sendSetupNotification()
@@ -234,15 +239,23 @@ function runPeriodicTasks() {
     reportClientError("TASK_CRASHED", "background.serverTasks");
   });
   // 로컬 세션 종료 판정은 서버와 무관하므로 게이트를 기다리지 않는다.
-  // 네 큐는 withQueueLock이 예외를 흡수하지만 이 경로는 그 밖이라 여기서 직접 받는다.
+  runSessionTimeoutCheck();
+  // 실패해도 다음 틱에 다시 지우므로 보고하지 않는다
+  pruneTabWatches().catch(() => {});
+}
+
+/**
+ * 세션 종료 검사를 돌린다. 알람 틱과, content가 오래된 세션을 찾아 맡길 때 쓴다.
+ * 네 큐는 withQueueLock이 예외를 흡수하지만 이 경로는 그 밖이라 여기서 직접 받는다.
+ * @returns {void}
+ */
+function runSessionTimeoutCheck() {
   checkSessionTimeout().catch((error) => {
     console.error(
       `[background] task=session_timeout result=crashed error=${error?.message}`,
     );
     reportClientError("TASK_CRASHED", "background.sessionTimeout");
   });
-  // 실패해도 다음 틱에 다시 지우므로 보고하지 않는다
-  pruneTabWatches().catch(() => {});
 }
 
 /**
@@ -576,7 +589,7 @@ async function checkSessionTimeout() {
 let sessionClosesInFlight = 0;
 
 /**
- * 세션은 영상을 재생하는 중에도 닫혀, 그 영상의 시청 시간이 서버에 아직 없다.
+ * 영상에 머문 채 세션이 닫히면(멈춰 둠, 숨은 탭 3시간 초과) 그 영상의 시청 시간은 떠날 때만 보내 서버에 아직 없다.
  * 체크포인트 값을 세션 POST보다 먼저 보내 오늘 리뷰에 그 영상이 들어가게 한다.
  * @param {object} session - 방금 닫은 세션
  * @returns {Promise<object>} 보낸 값이 반영된 세션(하나도 못 보냈으면 그대로)

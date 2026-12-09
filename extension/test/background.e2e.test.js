@@ -1836,7 +1836,7 @@ describe("알람 핸들러 — 한 번에 닫힌 세션은 모두 서버로 보�
   });
 });
 
-// 세션은 마지막 영상 기록 10분 뒤 닫혀, 긴 영상은 재생 중에 닫힌다. 그 영상의 시청 시간이 서버에 없으면 오늘 리뷰에서 빠진다.
+// 영상에 머문 채 세션이 닫히면(멈춰 둠, 숨은 탭 3시간 초과) 그 영상의 시청 시간은 떠날 때만 보내 서버에 없다. 그대로면 오늘 리뷰에서 빠진다.
 describe("알람 핸들러 — 세션을 닫을 때 체크포인트를 세션보다 먼저 보낸다", () => {
   const watchedAt = () =>
     new Date(FIXED_NOW.getTime() - 11 * 60000).toISOString();
@@ -2260,6 +2260,130 @@ describe("알람 핸들러 — 세션을 닫을 때 체크포인트를 세션보
     expect(order).not.toContain("PATCH /api/video-events/e1");
     expect(sessionPosts[0].sessionId).toBe("s1");
     expect(sessionPosts[0].watchedSecondsList).toEqual([null]);
+  });
+});
+
+// 재생 중인 탭은 체크포인트마다 같은 쓰기에 마지막 시청 시각을 남긴다(content.js). 알람은 그 시각 10분 뒤에 세션을 닫는다
+describe("알람 핸들러 — 재생 중인 영상은 끝까지 본 뒤 10분에 닫는다", () => {
+  const T0 = FIXED_NOW.getTime();
+  const at = (minutes) => T0 + minutes * 60000;
+  const iso = (ms) => new Date(ms).toISOString();
+
+  async function start() {
+    global.chrome = createChromeMock();
+    const order = [];
+    const sessionPosts = [];
+    global.fetch = vi.fn(async (url, options = {}) => {
+      const { pathname } = new URL(String(url));
+      order.push(`${options.method} ${pathname}`);
+      if (pathname === "/api/sessions") {
+        sessionPosts.push(JSON.parse(options.body));
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: { categoryDistribution: { 음악: 1 }, entropy: 0 },
+        }),
+      };
+    });
+    await global.chrome.storage.local.set({
+      anonymousId: "a1",
+      group: "EXP",
+      installDate: ACTIVE_INSTALL_DATE,
+      participantSynced: true,
+      participantToken: "tok",
+      currentSession: { sessionId: "s1", startTime: iso(T0), videoCount: 1 },
+      lastWatchedAt: iso(T0),
+      video__s1__e1: {
+        videoId: "v1",
+        watchedAt: iso(T0),
+        eventId: "e1",
+        sent: true,
+      },
+    });
+    vi.resetModules();
+    await import("../background.js");
+    const onAlarm = global.chrome.alarms.onAlarm.addListener.mock.calls[0][0];
+    return {
+      order,
+      sessionPosts,
+      // content.js의 재생 중 체크포인트 쓰기를 흉내 낸다
+      playedUntil: (ms) =>
+        global.chrome.storage.local.set({
+          watchcp__e1: {
+            sessionId: "s1",
+            eventId: "e1",
+            watchedSeconds: (ms - T0) / 1000,
+            playbackRate: 1,
+            wasBackgrounded: 0,
+            at: ms,
+          },
+          lastWatchedAt: iso(ms),
+        }),
+      async alarmAt(ms) {
+        vi.setSystemTime(ms);
+        onAlarm({ name: "SESSION_TIMEOUT_CHECK" });
+        await vi.advanceTimersByTimeAsync(0);
+      },
+    };
+  }
+
+  it("15분 영상을 끝까지 보면 영상 시작 10분 뒤가 아니라 재생이 끝나고 10분 뒤에 닫고, 끝까지 본 시청 시간으로 세션을 보낸다", async () => {
+    const { order, sessionPosts, playedUntil, alarmAt } = await start();
+
+    await playedUntil(at(11));
+    await alarmAt(at(11));
+    expect(sessionPosts).toEqual([]);
+    expect(
+      (await global.chrome.storage.local.get("currentSession")).currentSession,
+    ).toMatchObject({ sessionId: "s1" });
+
+    await playedUntil(at(15)); // 영상이 끝났다
+    await alarmAt(at(25) - 1);
+    expect(sessionPosts).toEqual([]);
+
+    await alarmAt(at(25));
+    await vi.waitFor(() => expect(sessionPosts).toHaveLength(1));
+    expect(sessionPosts[0].endTime).toBe(iso(at(25)));
+    expect(sessionPosts[0].watchedSecondsList).toEqual([900]);
+    expect(order.indexOf("PATCH /api/video-events/e1")).toBeGreaterThanOrEqual(
+      0,
+    );
+    expect(order.indexOf("PATCH /api/video-events/e1")).toBeLessThan(
+      order.indexOf("POST /api/sessions"),
+    );
+  });
+
+  it("마지막 시청 뒤 10분에서 1ms라도 모자라면 닫지 않고, 정확히 10분이면 닫는다", async () => {
+    const { sessionPosts, alarmAt } = await start();
+
+    await alarmAt(at(10) - 1);
+    expect(sessionPosts).toEqual([]);
+
+    await alarmAt(at(10));
+    await vi.waitFor(() => expect(sessionPosts).toHaveLength(1));
+    expect(sessionPosts[0].endTime).toBe(iso(at(10)));
+  });
+
+  it("content가 세션 종료 검사를 맡기면 알람을 기다리지 않고 같은 기준(마지막 시청 뒤 10분)으로 닫는다", async () => {
+    const { sessionPosts, playedUntil } = await start();
+    const onMessage =
+      global.chrome.runtime.onMessage.addListener.mock.calls[0][0];
+    const askAt = async (ms) => {
+      vi.setSystemTime(ms);
+      onMessage({ type: "check-session-timeout" }, { tab: { id: 7 } }, vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    await playedUntil(at(2));
+    await askAt(at(12) - 1);
+    expect(sessionPosts).toEqual([]);
+
+    await askAt(at(12));
+    await vi.waitFor(() => expect(sessionPosts).toHaveLength(1));
+    expect(sessionPosts[0].endTime).toBe(iso(at(12)));
   });
 });
 

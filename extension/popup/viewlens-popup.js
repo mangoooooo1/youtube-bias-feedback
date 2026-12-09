@@ -24,7 +24,7 @@ function dateStr(d) {
 
 /**
  * 끝난 세션이 어느 날(KST)의 것인지. 서버처럼 영상을 본 시각으로, 마지막 영상의 날짜를 쓴다.
- * 종료 시각(마지막 영상 + 10분)으로 정하면 자정 직전에 본 세션이 다음 날로 넘어간다.
+ * 종료 시각(마지막 시청 + 10분)으로 정하면 자정 직전에 본 세션이 다음 날로 넘어간다.
  * 영상 시각이 없으면 종료 시각으로 정한다. 종료 시각이 없으면 null.
  */
 function sessionDateStr(s) {
@@ -1202,7 +1202,7 @@ async function boot() {
 
   const realToday = buildDataForDate(sessions, new Date());
   realToday.collectingCount = collectingCount;
-  realToday.collectingTimer = _computeTimerText(stored.lastWatchedAt);
+  realToday.collectingTimer = collectingDetail(stored.lastWatchedAt);
   VL.today = realToday;
 
   // 그룹 설정(EXP)만이 아니라 베이스라인 기간(BASELINE_DAYS) 여부도 함께 봐야
@@ -1570,14 +1570,14 @@ async function boot() {
       VL._allSessions = updatedSessions;
       const freshToday = buildDataForDate(updatedSessions, new Date());
       freshToday.collectingCount = localCurrentSession?.videoCount ?? 0;
-      freshToday.collectingTimer = _computeTimerText(localLastWatchedAt);
+      freshToday.collectingTimer = collectingDetail(localLastWatchedAt);
       // 확인(블러) 상태는 여기서 다시 계산하지 않는다 — VL._todayCumulative(아래 분기)가
       // 유일한 소스다. sessions 변경은 도넛·영상목록 등 리뷰와 무관한 필드 갱신용.
       VL.today = freshToday;
 
       // 팝업을 연 채로 오늘 첫 세션이 막 끝난 경우 — boot() 시점엔 오늘 세션이 0개라
-      // 대상에서 제외됐던 상태를 여기서 한 번만 다시 판정한다. 실제 리뷰 텍스트 반영은
-      // 아래 changes.todayReviewsCache 분기(background.js가 같은 시점에 함께 갱신)가 담당한다.
+      // 대상에서 제외됐던 상태를 여기서 한 번만 다시 판정한다. 리뷰는 이 세션보다 먼저
+      // 저장되므로 아래 분기가 대상이 아닐 때도 받아 둔 리뷰로 판정한다.
       if (!todayCumulativeEligible) {
         const nowEligible = feedbackActive && freshToday.sessionIds.length > 0;
         if (nowEligible) {
@@ -1587,6 +1587,7 @@ async function boot() {
             Object.values(VL._todayReviewsByDate || {}),
             todaySessionsOf(updatedSessions),
           );
+          VL._todayConfirmed = !VL._todayCumulative.locked;
         }
       } else {
         // 리뷰를 건너뛴 세션은 리뷰 캐시가 바뀌지 않고 세션의 응답 여부만 바뀐다 — 여기서 다시 판정해
@@ -1606,25 +1607,28 @@ async function boot() {
       }
     }
 
-    if (changes.todayReviewsCache && todayCumulativeEligible) {
+    if (changes.todayReviewsCache) {
       const newCache = changes.todayReviewsCache.newValue || null;
       if (newCache && newCache.anonymousId === stored.anonymousId) {
         const reviews = newCache.reviews || [];
+        // 오늘 첫 세션은 리뷰가 세션보다 먼저 저장된다. 대상이 되기 전에도 받아 둔다
         VL._todayReviewsByDate = Object.fromEntries(
           reviews.map((r) => [r.reviewDate, r]),
         );
-        VL._todayCumulative = await resolveTodayCumulative(
-          true,
-          reviews,
-          todaySessionsOf(VL._allSessions),
-        );
-        VL._todayConfirmed = !VL._todayCumulative.locked;
-        if (
-          !VL._todayCumulative.generating &&
-          isRealReview(VL._todayCumulative.review) &&
-          VL._todayConfirmed
-        ) {
-          clearUnviewedIconDot();
+        if (todayCumulativeEligible) {
+          VL._todayCumulative = await resolveTodayCumulative(
+            true,
+            reviews,
+            todaySessionsOf(VL._allSessions),
+          );
+          VL._todayConfirmed = !VL._todayCumulative.locked;
+          if (
+            !VL._todayCumulative.generating &&
+            isRealReview(VL._todayCumulative.review) &&
+            VL._todayConfirmed
+          ) {
+            clearUnviewedIconDot();
+          }
         }
       }
     }
@@ -1676,7 +1680,7 @@ async function boot() {
     }
 
     const count = localCurrentSession?.videoCount ?? 0;
-    const timerText = _computeTimerText(localLastWatchedAt);
+    const timerText = collectingDetail(localLastWatchedAt);
     const isNowCollecting = count > 0 || !!timerText;
 
     if (isNowCollecting !== prevIsCollecting) {
@@ -1694,22 +1698,10 @@ async function boot() {
     const timerEl = document.getElementById("vl-collecting-timer");
     if (!countEl || !timerEl) return;
 
-    countEl.textContent = count > 0 ? `영상 ${count}개 수집 중` : "분석 중...";
+    countEl.textContent = collectingTitle(count, localLastWatchedAt);
     timerEl.textContent =
       timerText || (localLastWatchedAt ? "피드백 생성 중..." : "");
   }, 1000);
-}
-
-const COLLECTING_TIMEOUT_MS = 10 * 60 * 1000;
-
-function _computeTimerText(lastWatchedAt) {
-  if (!lastWatchedAt) return "";
-  const elapsed = Date.now() - new Date(lastWatchedAt).getTime();
-  const remaining = Math.max(0, COLLECTING_TIMEOUT_MS - elapsed);
-  if (remaining <= 0) return "";
-  const mins = Math.floor(remaining / 60000);
-  const secs = Math.floor((remaining % 60000) / 1000);
-  return `피드백까지 ${mins}분 ${String(secs).padStart(2, "0")}초`;
 }
 
 /**

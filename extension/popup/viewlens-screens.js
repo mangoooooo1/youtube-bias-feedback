@@ -189,16 +189,55 @@ function isRealReview(text) {
   );
 }
 
+// 세션은 마지막 시청 10분 뒤 닫힌다. 재생 중인 탭은 10초마다 마지막 시청 시각을 갱신해, 30초 넘게 갱신이 없으면 멈춘 것으로 본다
+const COLLECTING_TIMEOUT_MS = 10 * 60 * 1000;
+const COLLECTING_WATCHING_MS = 30 * 1000;
+
+function _isWatching(lastWatchedAt, nowMs) {
+  return nowMs - Date.parse(lastWatchedAt) < COLLECTING_WATCHING_MS;
+}
+
+/**
+ * 수집 중 표시의 굵은 줄. 시청 중이면 영상 수, 멈춘 뒤에는 시청 종료다.
+ * @param {number} count - 진행 중인 세션의 영상 수
+ * @param {string|null|undefined} lastWatchedAt
+ * @param {number} [nowMs]
+ * @returns {string}
+ */
+function collectingTitle(count, lastWatchedAt, nowMs = Date.now()) {
+  if (lastWatchedAt && !_isWatching(lastWatchedAt, nowMs)) {
+    return "시청 종료 감지";
+  }
+  return count > 0 ? `영상 ${count}개 수집 중` : "분석 중...";
+}
+
+/**
+ * 수집 중 표시의 아래 줄. 시청 중이면 안내, 멈춘 뒤에는 피드백까지 남은 시간이고, 10분이 지나면 빈 문자열이다.
+ * @param {string|null|undefined} lastWatchedAt
+ * @param {number} [nowMs]
+ * @returns {string}
+ */
+function collectingDetail(lastWatchedAt, nowMs = Date.now()) {
+  if (!lastWatchedAt) return "";
+  if (_isWatching(lastWatchedAt, nowMs)) {
+    return "시청 종료 10분 뒤 피드백이 생성돼요.";
+  }
+  const remaining = COLLECTING_TIMEOUT_MS - (nowMs - Date.parse(lastWatchedAt));
+  if (!(remaining > 0)) return "";
+  const mins = Math.floor(remaining / 60000);
+  const secs = Math.floor((remaining % 60000) / 1000);
+  return `${mins}분 ${String(secs).padStart(2, "0")}초 뒤 피드백이 생성돼요.`;
+}
+
 function _collectingBanner(count) {
   if (!count) return "";
   const timerText = VL.today?.collectingTimer || "";
   return `<div id="vl-collecting-banner" style="display:flex;align-items:center;gap:9px;padding:10px 16px;background:var(--vl-accent-soft);border-bottom:1px solid var(--vl-line)">
     <span style="width:7px;height:7px;border-radius:50%;background:var(--vl-accent);flex-shrink:0;animation:vlBlink 1.6s ease-in-out infinite"></span>
     <div style="flex:1;min-width:0">
-      <div id="vl-collecting-count" style="font-size:var(--vl-fs-3);font-weight:600;color:var(--vl-accent)">영상 ${count}개 수집 중</div>
-      <div style="font-size:var(--vl-fs-2);color:var(--vl-accent);opacity:0.75;margin-top:1px">이 시간 안에 더 시청하지 않으면 피드백이 생성돼요</div>
+      <div id="vl-collecting-count" style="font-size:var(--vl-fs-3);font-weight:600;color:var(--vl-accent)">${collectingTitle(count, VL._lastWatchedAt)}</div>
+      <div id="vl-collecting-timer" style="font-size:var(--vl-fs-2);color:var(--vl-accent);opacity:0.75;margin-top:1px;word-break:keep-all">${timerText}</div>
     </div>
-    <span id="vl-collecting-timer" style="font-size:var(--vl-fs-2);font-weight:600;color:var(--vl-accent);opacity:0.8;white-space:nowrap;flex-shrink:0">${timerText}</span>
   </div>`;
 }
 
@@ -272,7 +311,7 @@ function _titleBlock(title, aside = "") {
       )
       .join("");
   const main = `<div style="flex:1;min-width:0;font-size:var(--vl-fs-5);font-weight:500;line-height:1.4;color:var(--vl-ink);text-wrap:pretty;word-break:keep-all">${pieces(title.title)}</div>`;
-  return `<div style="display:flex;flex-direction:column;gap:4px">
+  return `<div style="display:flex;flex-direction:column;gap:0px">
       ${aside ? `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px">${main}${aside}</div>` : main}
       ${title.sub ? `<div style="font-size:var(--vl-fs-3);line-height:1.4;color:var(--vl-ink-2);text-wrap:pretty;word-break:keep-all">${pieces(title.sub)}</div>` : ""}
     </div>`;
@@ -349,9 +388,9 @@ function screenToday() {
     ? `
     <div style="display:flex;align-items:flex-start;gap:6px">
       <span style="width:6px;height:6px;margin-top:4px;border-radius:50%;background:var(--vl-accent);flex-shrink:0;animation:vlBlink 1.6s ease-in-out infinite"></span>
-      <div style="display:flex;flex-direction:column;gap:1px">
-        <span id="vl-collecting-count" style="font-size:var(--vl-fs-2);font-weight:600;color:var(--vl-accent)">${d.collectingCount > 0 ? `영상 ${d.collectingCount}개 수집 중` : "분석 중..."}</span>
-        <span id="vl-collecting-timer" style="font-size:var(--vl-fs-2);color:var(--vl-accent);opacity:0.8">${d.collectingTimer || ""}</span>
+      <div style="display:flex;flex-direction:column;gap:1px;line-height:1.3">
+        <span id="vl-collecting-count" style="font-size:var(--vl-fs-2);font-weight:600;color:var(--vl-accent)">${collectingTitle(d.collectingCount, VL._lastWatchedAt)}</span>
+        <span id="vl-collecting-timer" style="font-size:var(--vl-fs-2);font-weight:400;color:var(--vl-accent);opacity:0.8;word-break:keep-all">${d.collectingTimer || ""}</span>
       </div>
     </div>`
     : "";
@@ -366,13 +405,13 @@ function screenToday() {
   // "영상 N개"는 시청 시간이 확인된 유효 영상(리뷰와 같은 기준), 확인 중인 영상은 따로 센다.
   const countBlock = `<div style="display:flex;flex-direction:column;align-items:flex-end;gap:1px;color:var(--vl-ink-2);font-size:var(--vl-fs-2);font-weight:600;line-height:1.3;white-space:nowrap">
       <span>영상 ${view.confirmedCount}개</span>
-      ${isToday && view.unconfirmedCount > 0 ? `<span style="color:var(--vl-ink-3);font-weight:500">시청 시간 확인 중 ${view.unconfirmedCount}개</span>` : ""}
+      ${isToday && view.unconfirmedCount > 0 ? `<span style="color:var(--vl-ink-3);font-weight:400">시청 시간 확인 중 ${view.unconfirmedCount}개</span>` : ""}
     </div>`;
   // 수집 중·스크롤 안내가 없으면 제목 아래 줄을 두지 않고 영상 수를 제목 오른쪽에 붙인다
   const statusRow = isCollecting ? collectingRow : scrollNudgeRow;
 
   return `<div style="display:flex;flex-direction:column">
-    <div style="padding:12px 16px 22px;display:flex;flex-direction:column;gap:14px">
+    <div style="padding:12px 16px 22px;display:flex;flex-direction:column;gap:10px">
     <div style="display:flex;align-items:center;justify-content:space-between">
       ${_dateNavButton({ id: "vl-date-prev", dir: "left" })}
       <div style="text-align:center">
@@ -383,7 +422,7 @@ function screenToday() {
     ${
       statusRow
         ? `${_titleBlock(view.title)}
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
       <div>${statusRow}</div>
       ${countBlock}
     </div>`
@@ -541,17 +580,17 @@ function screenFeedback(currentWeek, selWeek, periodView, focus = null) {
         });
       })()}`;
 
-  return `<div style="padding:16px 16px 22px;display:flex;flex-direction:column;gap:14px">
+  return `<div style="padding:16px 16px 22px;display:flex;flex-direction:column;gap:10px">
     <!-- 버튼 라벨이 가운데 정렬이라 박스 왼쪽 끝보다 더 오른쪽에서 시작한다(실측
     약 13.6px) — 아래 제목과 맞추려고 줄 전체를 그만큼 왼쪽으로 당긴다. -->
     <!-- 세로 스크롤바가 생겨 폭이 줄어도 탭이 줄어들어 한 줄에 다 보인다 -->
     <div style="display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px;margin-left:-14px" id="vl-week-btns">${weekBtns}</div>
 
     <!-- 날짜 범위·카테고리 수는 제목 아래 한 줄의 보조 정보로 둔다 -->
-    <div style="display:flex;flex-direction:column;gap:6px">
+    <div style="display:flex;flex-direction:column;gap:10px">
       ${_titleBlock(title)}
       <div style="font-size:var(--vl-fs-2);line-height:1.4;white-space:nowrap">
-        <span style="font-weight:600;color:var(--vl-ink-2)">${range}</span>${timeDist.length > 0 ? `<span style="font-weight:500;color:var(--vl-ink-3)"> · 카테고리 ${timeDist.length}개 · 영상 ${period.confirmedCount ?? 0}개</span>` : ""}
+        <span style="font-weight:600;color:var(--vl-ink-2)">${range}</span>${timeDist.length > 0 ? `<span style="font-weight:400;color:var(--vl-ink-3)"> · 카테고리 ${timeDist.length}개 · 영상 ${period.confirmedCount ?? 0}개</span>` : ""}
       </div>
     </div>
 
@@ -738,6 +777,8 @@ function screenRecoverConfirmModal(code) {
 
 // popup·Studio 양쪽에서 쓰는 헬퍼라 이 파일에는 호출부가 없을 수 있다(no-unused-vars 방지).
 window.isRealReview = isRealReview;
+window.collectingTitle = collectingTitle;
+window.collectingDetail = collectingDetail;
 window.screenOnboarding = screenOnboarding;
 window.bindOnboarding = bindOnboarding;
 window.screenToday = screenToday;
