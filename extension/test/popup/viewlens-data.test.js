@@ -7,8 +7,14 @@ import {
   afterEach,
   vi,
 } from "vitest";
+import { createRequire } from "node:module";
 import { isConGroup as isConGroupShared } from "../../pipeline/study-period.js";
 import { loadPopup } from "./load-popup.js";
+
+const require = createRequire(import.meta.url);
+const {
+  getCategoryName,
+} = require("../../../server/pipeline/category-diversity.js");
 
 async function loadVL() {
   return (await loadPopup()).VL;
@@ -103,6 +109,13 @@ describe("VL.serverDist — 유튜브 분야 15종 + 기타", () => {
 
     const [other] = VL.serverDist({ 단편영화: 1 });
     expect(other.color).toBe(VL.CATS.기타.color);
+  });
+
+  it("서버가 붙일 수 있는 분야 이름이 팝업 색 표의 이름과 같다", () => {
+    const serverNames = new Set(
+      Array.from({ length: 101 }, (_, id) => getCategoryName(id)),
+    );
+    expect([...serverNames].sort()).toEqual(Object.keys(VL.CATS).sort());
   });
 
   it("서버 이름을 그대로 키·이름으로 쓰고 비중 큰 순으로 정렬한다", () => {
