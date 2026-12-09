@@ -1707,6 +1707,12 @@ async function loadSessionExtendSection() {
         cb({ currentSession: { oldValue, newValue } }, "local");
       }
     },
+    // 다른 탭이 마지막 시청 시각을 썼다는 변경 알림
+    emitLastWatchedAt(value) {
+      for (const cb of changeListeners) {
+        cb({ lastWatchedAt: { newValue: value } }, "local");
+      }
+    },
     // 다음 체크포인트가 쓴 마지막 시청 시각(쓰지 않았으면 undefined)
     async nextCheckpoint() {
       delete store.lastWatchedAt;
@@ -1850,9 +1856,22 @@ describe("content.js 재생 중에는 세션을 닫지 않는다 — 체크포�
     expect(await section.nextCheckpoint()).toBeDefined();
   });
 
+  it("앞 세션을 닫는 사이 시작된 이 기록의 세션이 비었다가 되돌려지면 계속 늘린다", async () => {
+    const section = await loadSessionExtendSection();
+    const video = section.startVideo({ sessionId: "s2", eventId: "e2" });
+
+    // background가 앞 세션을 닫으며 현재 세션을 비운 뒤, 그 사이 시작된 세션을 되돌린다
+    section.emitSessionChange({ sessionId: "s2", videoCount: 1 }, null);
+    section.emitSessionChange(null, { sessionId: "s2", videoCount: 1 });
+    video.position += 10;
+    expect(await section.nextCheckpoint()).toBeDefined();
+  });
+
   it("두 탭 중 한 탭을 멈춰도 다른 탭이 재생 중이면 체크포인트마다 지금으로 써 뒤로 가지 않고, 둘 다 멈추면 마지막 재생 때 값에 머문다", async () => {
     const store = {};
-    // 탭마다 따로 불러온 content.js가 저장소 하나를 같이 쓴다. 불러올 때의 <video>에 연결되므로 불러오자마자 시작한다
+    const changeListeners = [];
+    // 탭마다 따로 불러온 content.js가 저장소 하나를 같이 쓴다. 실제 크롬처럼 쓰기마다 모든 탭에 변경 알림이 간다.
+    // 불러올 때의 <video>에 연결되므로 불러오자마자 시작한다
     const openTab = async (eventId) => {
       const el = createSteppedVideoElement();
       const { api } = await loadContent({
@@ -1861,9 +1880,18 @@ describe("content.js 재생 중에는 세션을 닫지 않는다 — 체크포�
           storage: {
             local: {
               get: async () => ({}),
-              set: async (obj) => Object.assign(store, obj),
+              set: async (obj) => {
+                const changes = Object.fromEntries(
+                  Object.entries(obj).map(([key, newValue]) => [
+                    key,
+                    { oldValue: store[key], newValue },
+                  ]),
+                );
+                Object.assign(store, obj);
+                for (const cb of changeListeners) cb(changes, "local");
+              },
             },
-            onChanged: { addListener: () => {} },
+            onChanged: { addListener: (cb) => changeListeners.push(cb) },
           },
         },
         document: { querySelector: () => el },
@@ -1886,7 +1914,7 @@ describe("content.js 재생 중에는 세션을 닫지 않는다 — 체크포�
     tabB.el.position += 10;
     await checkpoint(); // 10초: 둘 다 재생 중
 
-    // B는 15초에 멈춘다. 멈추기 전에 움직였으니 다음 체크포인트에서 한 번 더 쓰는데, 멈춘 시각이 아니라 그 체크포인트 시각이다
+    // B는 15초에 멈춘다. 다음 체크포인트에서 B가 쓸 값은 멈춘 시각(15초)이지만, A가 쓴 더 늦은 값(20초)을 알아 덮지 않는다
     await vi.advanceTimersByTimeAsync(INTERVAL / 2);
     tabB.el.position += 5;
     pausePlaying(tabB.el);
@@ -1900,6 +1928,34 @@ describe("content.js 재생 중에는 세션을 닫지 않는다 — 체크포�
     await checkpoint(); // 40초: 둘 다 멈춤
 
     expect(written).toEqual([iso(10000), iso(20000), iso(30000), iso(30000)]);
+  });
+
+  it("멈춘 뒤 다음 체크포인트가 늦게 돌아도(10분보다 짧은 절전) 깬 시각이 아니라 멈춘 시각을 쓴다", async () => {
+    const section = await loadSessionExtendSection();
+    const video = section.startVideo();
+    video.position += 10;
+    await section.nextCheckpoint(); // 10초
+
+    await vi.advanceTimersByTimeAsync(5000);
+    video.position += 5;
+    pausePlaying(video); // 15초에 멈춤
+    // 멈추자마자 잠들어 체크포인트 주기가 5분 동안 돌지 않는다
+    vi.setSystemTime(Date.now() + 5 * 60 * 1000);
+    expect(await section.nextCheckpoint()).toBe(iso(15000));
+  });
+
+  it("다른 탭이 더 늦은 마지막 시청 시각을 써 뒀으면 멈춘 시각으로 덮지 않는다", async () => {
+    const section = await loadSessionExtendSection();
+    const video = section.startVideo();
+    video.position += 10;
+    await section.nextCheckpoint(); // 10초
+
+    await vi.advanceTimersByTimeAsync(5000);
+    video.position += 5;
+    pausePlaying(video); // 15초에 멈춤
+    await vi.advanceTimersByTimeAsync(3000);
+    section.emitLastWatchedAt(iso(18000)); // 다른 탭은 아직 재생 중
+    expect(await section.nextCheckpoint()).toBeUndefined();
   });
 });
 
@@ -2103,6 +2159,30 @@ describe("content.js 재생 위치가 10분 넘게 멈췄다 다시 움직이면
       videoCount: 1,
     });
     expect(browser.sessionTimeoutChecks).toEqual([]);
+  });
+
+  it("영상을 연 뒤 위치가 한 번도 움직이지 않은 채(시작부터 로딩) 10분 넘게 지나고 움직여도, 앞 세션이 닫힌 뒤 새 기록으로 나눈다", async () => {
+    const page = await browser.openPage({ videoId: "AAAA", position: 0 });
+    const el = page.video();
+    const { currentSession, lastWatchedAt } = browser.storage.dump();
+    const [first] = browser.recordsOf("AAAA");
+    setPositionRate(el, 0);
+    startPlaying(el);
+
+    await checkpoints(66); // 11분
+    await alarm();
+    expect(browser.storage.dump().sessions[0]).toMatchObject({
+      sessionId: currentSession.sessionId,
+      endTime: iso(Date.parse(lastWatchedAt) + 10 * MINUTE),
+    });
+
+    setPositionRate(el, 1);
+    await checkpoints(2);
+    const [, resumed] = browser.recordsOf("AAAA");
+    expect(resumed).toMatchObject({ resumedFromEventId: first.eventId });
+    expect(browser.storage.dump().currentSession.sessionId).not.toBe(
+      currentSession.sessionId,
+    );
   });
 
   it("숨은 탭이 3시간 상한에 걸려 세션이 닫혀도, 위치가 계속 움직이며 재생 중이면 새 기록을 만들지 않는다", async () => {
