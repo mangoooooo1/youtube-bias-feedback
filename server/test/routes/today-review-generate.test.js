@@ -72,6 +72,12 @@ function createTestDb() {
       generatedAt TEXT NOT NULL,
       inputSnapshot TEXT
     );
+    -- 실제로는 등록된 참여자만 영상 기록을 보낸다(requireParticipant). 영상 기록을 넣으면 등록된 것으로 둔다
+    CREATE TABLE participants (anonymousId TEXT PRIMARY KEY);
+    CREATE TRIGGER register_on_video AFTER INSERT ON video_events
+    BEGIN
+      INSERT OR IGNORE INTO participants (anonymousId) VALUES (NEW.anonymousId);
+    END;
   `);
   return db;
 }
@@ -233,6 +239,57 @@ describe("generateAndStoreTodayReview", () => {
     expect(result.failureReason).toBe("http_error");
     expect(result.httpStatus).toBe(500);
     expect(result.timedOut).toBeNull();
+  });
+
+  it("Gemini 응답을 기다리는 사이 참여자가 지워지면(철회) 리뷰를 저장하지 않고 null을 반환한다", async () => {
+    const db = createTestDb();
+    const now = new Date("2026-03-10T20:00:00+09:00");
+    insertWatchedVideos(db, {
+      anonymousId: "gone",
+      watchedAt: "2026-03-10T10:00:00+09:00",
+      count: 3,
+    });
+    // 응답이 오기 전에 철회 삭제 도구가 이 참여자의 행을 지운 것처럼
+    global.fetch = vi.fn(async () => {
+      for (const table of [
+        "participants",
+        "video_events",
+        "today_reviews",
+        "today_review_versions",
+      ]) {
+        db.prepare(`DELETE FROM ${table} WHERE anonymousId = ?`).run("gone");
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: '{"topic":"음악","feedback":"관찰 문장"}' }],
+              },
+            },
+          ],
+        }),
+      };
+    });
+
+    const result = await generateAndStoreTodayReview(db, {
+      anonymousId: "gone",
+      apiKey: "fake-key",
+      now,
+      recordMetric: vi.fn(),
+    });
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(result).toBeNull();
+    for (const table of ["today_reviews", "today_review_versions"]) {
+      expect(
+        db
+          .prepare(`SELECT COUNT(*) FROM ${table} WHERE anonymousId = ?`)
+          .pluck()
+          .get("gone"),
+      ).toBe(0);
+    }
   });
 
   it("같은 날짜에 재호출하면 genCount가 1씩 증가하고 최신본으로 덮어쓴다", async () => {
