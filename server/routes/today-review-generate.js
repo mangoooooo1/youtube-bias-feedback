@@ -181,10 +181,19 @@ async function generateOnce(
     inputSnapshot: aggregate.inputSnapshot,
   };
   // 이력을 못 남기면 최신본도 바꾸지 않는다. 최신본 upsert가 genCount로 건너뛰어도 응답으로는 나가므로 이력은 남긴다
-  db.transaction(() => {
-    upsertTodayReview(db, saved);
-    insertTodayReviewVersion(db, saved);
-  })();
+  // 만드는 사이 철회로 지워졌으면 저장하지 않는다. 다른 프로세스의 삭제가 확인과 저장 사이에 끼지 않게 쓰기 잠금부터 잡는다
+  const stored = db
+    .transaction(() => {
+      const registered = db
+        .prepare("SELECT 1 FROM participants WHERE anonymousId = ?")
+        .get(anonymousId);
+      if (!registered) return false;
+      upsertTodayReview(db, saved);
+      insertTodayReviewVersion(db, saved);
+      return true;
+    })
+    .immediate();
+  if (!stored) return null;
 
   return {
     reviewDate: aggregate.reviewDate,
