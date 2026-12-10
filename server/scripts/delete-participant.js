@@ -13,7 +13,8 @@
  * 막게 남긴다), video_metadata·channel_metadata(참여자 식별자 없음). 백업본·연결 명단은 운영 절차로 처리한다.
  * 확장이 남아 있으면 같은 코드로 다시 등록될 수 있으니 확장 삭제를 먼저 확인한다.
  *
- * 출력에는 원본 코드·anonymousId 대신 지문만 나온다.
+ * 출력에는 원본 코드·anonymousId가 나오지 않는다. anonymousId는 지문으로 보이고, 코드는 경우의 수가 작아
+ * 지문으로도 되돌릴 수 있어 지문도 내지 않는다.
  *
  * 사용:
  *   node server/scripts/delete-participant.js <참여 코드>            미리보기
@@ -201,7 +202,7 @@ function formatReport({ plan, confirm, processedAt, checkpoint }) {
       ? "[delete-participant] 삭제"
       : "[delete-participant] 미리보기 — DB는 바뀌지 않았습니다. 지우려면 같은 명령에 --confirm을 붙입니다.",
     `처리 시각 : ${kstIso(processedAt)}`,
-    `코드 지문 : ${fingerprint(plan.code)} (발급 명단 집단: ${plan.issuedGroup ?? "없음"})`,
+    `발급 명단 집단 : ${plan.issuedGroup ?? "없음"}`,
     plan.participants.length > 0
       ? `등록      : ${plan.participants.length}건`
       : "등록      : 0건 — 지울 행이 없습니다",
@@ -272,7 +273,7 @@ async function main({
       : previewDeletion(db, args.code);
     if (plan.participants.length === 0 && plan.issuedGroup === null) {
       console.error(
-        `[delete-participant] 이 코드(지문 ${fingerprint(args.code)})는 발급 명단에도 등록에도 없습니다. 코드를 다시 확인하세요.`,
+        "[delete-participant] 이 코드는 발급 명단에도 등록에도 없습니다. 코드를 다시 확인하세요.",
       );
       process.exitCode = 1;
       return null;
