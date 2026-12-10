@@ -219,7 +219,7 @@ async function processPeriod({
     });
   }
 
-  savePeriodReview({
+  const saved = savePeriodReview({
     anonymousId,
     periodIndex: period.periodIndex,
     periodStart: period.periodStart,
@@ -247,7 +247,7 @@ async function processPeriod({
     inputSnapshot: JSON.stringify(reviewInputSnapshot(entries)),
   });
 
-  return { llmStatus, failureReason };
+  return { llmStatus, failureReason, saved };
 }
 
 /**
@@ -316,10 +316,17 @@ async function run(db, apiKey, { recordMetric } = {}) {
        @weightedEntropy, @validVideoCount, @review, @reviewTopic, @source,
        @promptVersion, @llmStatus, @failureReason, @geminiMs, @generatedAt, @inputSnapshot)
   `);
-  const savePeriodReview = db.transaction((row) => {
+  const selectRegistered = db.prepare(
+    "SELECT 1 FROM participants WHERE anonymousId = ?",
+  );
+  // 만드는 사이 철회로 지워졌으면 저장하지 않는다(false). 다른 프로세스의 삭제가 확인과 저장 사이에 끼지 않게 쓰기 잠금부터 잡는다
+  const savePeriodReviewTx = db.transaction((row) => {
+    if (!selectRegistered.get(row.anonymousId)) return false;
     insertPeriodReview.run(row);
     insertPeriodReviewVersion.run(row);
+    return true;
   });
+  const savePeriodReview = (row) => savePeriodReviewTx.immediate(row);
 
   const participants = selectParticipants.all(...ELIGIBLE_GROUPS);
   let created = 0;
@@ -359,7 +366,7 @@ async function run(db, apiKey, { recordMetric } = {}) {
     // 밀린 기간이 여러 개면 오래된 순서로 하나씩 — 참여자당 Gemini 호출을 직렬화한다.
     for (const period of periods) {
       try {
-        const { llmStatus, failureReason } = await processPeriod({
+        const { llmStatus, failureReason, saved } = await processPeriod({
           db,
           apiKey,
           recordMetric,
@@ -370,6 +377,8 @@ async function run(db, apiKey, { recordMetric } = {}) {
           allEvents,
           savePeriodReview,
         });
+        // 철회로 지워졌으면 남은 기간도 만들지 않는다(먼저 읽어 둔 기록으로 Gemini를 더 부르지 않게)
+        if (!saved) break;
         if (llmStatus === "success") created++;
         // failureReason이 있으면 Gemini를 실제로 호출했다가 실패한 것(세션이 없어
         // 애초에 호출을 생략한 fallback은 failureReason이 null로 남는다. processPeriod 참고)

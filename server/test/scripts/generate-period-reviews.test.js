@@ -342,6 +342,72 @@ describe("generate-period-reviews.js — run()", () => {
     });
   });
 
+  it("Gemini 응답을 기다리는 사이 참여자가 지워지면(철회) 그 참여자의 기간 리뷰를 저장하지 않고 남은 기간도 만들지 않으며, 다른 참여자는 그대로 저장한다", async () => {
+    for (const id of ["gone-user", "kept-user"]) {
+      db.prepare(
+        "INSERT INTO participants (anonymousId, group_code, installDate) VALUES (?, 'EXP', ?)",
+      ).run(id, INSTALL_DATE);
+    }
+    // 지울 참여자는 1·2구간 모두 유효 시청이 있어, 지우지 않으면 Gemini를 두 번 부른다
+    const GONE_TITLE = "철회자 영상";
+    insertWatchedVideo(db, "kept-user", periodDayAt(1, 0, "10:00:00"));
+    const insertGone = db.prepare(
+      "INSERT INTO video_events (anonymousId, videoId, title, watchedAt, watchedSeconds) VALUES ('gone-user', 'vid-music', ?, ?, 300)",
+    );
+    insertGone.run(GONE_TITLE, periodDayAt(1, 0, "10:00:00"));
+    insertGone.run(GONE_TITLE, periodDayAt(2, 0, "10:00:00"));
+
+    // 지울 참여자의 첫 호출에서 응답이 오기 전에 철회 삭제 도구가 그 행을 지운 것처럼
+    let goneCalls = 0;
+    global.fetch = vi.fn(async (_url, init) => {
+      if (String(init?.body).includes(GONE_TITLE)) {
+        goneCalls += 1;
+        for (const table of [
+          "participants",
+          "sessions",
+          "video_events",
+          "period_reviews",
+          "period_review_versions",
+        ]) {
+          db.prepare(`DELETE FROM ${table} WHERE anonymousId = ?`).run(
+            "gone-user",
+          );
+        }
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: '{"topic":"음악","feedback":"문장"}' }],
+              },
+            },
+          ],
+        }),
+      };
+    });
+
+    const summary = await run(db, "fake-key");
+
+    expect(goneCalls).toBe(1);
+    for (const table of ["period_reviews", "period_review_versions"]) {
+      expect(
+        db
+          .prepare(`SELECT COUNT(*) FROM ${table} WHERE anonymousId = ?`)
+          .pluck()
+          .get("gone-user"),
+      ).toBe(0);
+    }
+    expect(
+      db
+        .prepare("SELECT COUNT(*) FROM period_reviews WHERE anonymousId = ?")
+        .pluck()
+        .get("kept-user"),
+    ).toBe(TOTAL_PERIODS);
+    expect(summary.skipped).toBe(0);
+  });
+
   it("기간 안에서 멈췄다 이어 본 두 기록은 한 시청으로 세어 영상 수·유효 영상 수가 1이다", async () => {
     db.prepare(
       "INSERT INTO participants (anonymousId, group_code, installDate) VALUES (?, 'EXP', ?)",
