@@ -33,11 +33,15 @@ const { db, initializeDB } = require("../../db.js");
 initializeDB();
 
 const { fingerprint } = require("../../scripts/fingerprint.js");
-const { checkpointFully } = require("../../scripts/backup-db.js");
+const {
+  checkpointFully,
+  main: runBackup,
+} = require("../../scripts/backup-db.js");
 const {
   parseArgs,
   findParticipantTables,
   planDeletion,
+  previewDeletion,
   deleteParticipant,
   main,
 } = require("../../scripts/delete-participant.js");
@@ -312,6 +316,53 @@ describe("planDeletion", () => {
   });
 });
 
+describe("previewDeletion — 미리보기는 한 시점에서 읽는다", () => {
+  /** 도구처럼 연 읽기 전용 연결. 그 코드의 등록을 읽은 직후 서버 연결이 영상 기록 하나를 지워 커밋한다 */
+  function openWithCommitAfterLookup(eventId) {
+    const conn = new Database(TEST_DB_PATH, {
+      readonly: true,
+      fileMustExist: true,
+    });
+    conn.pragma("cipher = 'sqlcipher'");
+    conn.key(Buffer.from(KEY));
+    const prepare = conn.prepare.bind(conn);
+    conn.prepare = (sql) => {
+      const stmt = prepare(sql);
+      if (!sql.includes("FROM participants WHERE participantCode")) return stmt;
+      const all = stmt.all.bind(stmt);
+      stmt.all = (...params) => {
+        const rows = all(...params);
+        db.prepare("DELETE FROM video_events WHERE eventId = ?").run(eventId);
+        return rows;
+      };
+      return stmt;
+    };
+    return conn;
+  }
+
+  it("등록을 읽은 뒤 다른 연결이 행을 지워 커밋해도 등록과 행 수를 같은 시점의 값으로 보인다", () => {
+    const conn = openWithCommitAfterLookup(`video-${TARGET}-1`);
+    try {
+      const plan = previewDeletion(conn, TARGET_CODE);
+      expect(plan.participants).toHaveLength(1);
+      expect(plan.counts).toEqual(ONE_EACH);
+    } finally {
+      conn.close();
+    }
+    expect(rowsOf(TARGET).video_events).toBe(1);
+
+    // 이 검사가 끼어들기를 만든다는 확인: 한 시점에서 읽지 않으면 지운 뒤의 수가 섞인다
+    const raw = openWithCommitAfterLookup(`video-${TARGET}-2`);
+    try {
+      const mixed = planDeletion(raw, TARGET_CODE);
+      expect(mixed.participants).toHaveLength(1);
+      expect(mixed.counts.video_events).toBe(0);
+    } finally {
+      raw.close();
+    }
+  });
+});
+
 describe("deleteParticipant — 서버와 따로 연 연결", () => {
   let conn;
   beforeEach(() => {
@@ -578,7 +629,7 @@ describe("main — 암호화 DB 파일로 실행", () => {
     expect(rowsOf(TARGET)).toEqual(NONE);
     expect(process.exitCode).toBe(1);
     expect(logs.join("\n")).toContain(
-      "WAL 반영 : 덜 끝남(WAL 체크포인트가 끝나지 않았습니다(3회 시도)). 삭제는 반영됐습니다. 잠시 뒤 같은 명령을 다시 실행하세요.",
+      "WAL 반영 : 덜 끝남(WAL 체크포인트가 끝나지 않았습니다(3회 시도)). 삭제는 반영됐습니다. 잠시 뒤 백업 도구(node server/scripts/backup-db.js)를 실행하세요. 참여 코드 없이 같은 반영부터 다시 하고, 끝나지 않으면 검증 실패로 알립니다.",
     );
 
     process.exitCode = undefined;
@@ -595,6 +646,59 @@ describe("main — 암호화 DB 파일로 실행", () => {
     expect(logs.join("\n")).toContain("등록      : 0건 — 지울 행이 없습니다");
     expect(logs.join("\n")).toContain("WAL 반영 : 끝남");
     expect(process.exitCode).toBeUndefined();
+  });
+
+  it("발급 명단에 없는 옛 등록(TEST 코드)을 지우다 반영이 덜 끝나면, 같은 코드로는 다시 못 찾으니 코드가 필요 없는 백업 도구를 안내하고 그 도구로 반영이 끝난다", async () => {
+    const LEGACY_CODE = "TEST-EXP";
+    addParticipant(TARGET_2, LEGACY_CODE, LEGACY_CODE);
+    await main({
+      argv: [LEGACY_CODE, "--confirm"],
+      env,
+      now,
+      checkpoint: async () => {
+        throw new Error("WAL 체크포인트가 끝나지 않았습니다(3회 시도)");
+      },
+    });
+    expect(rowsOf(TARGET_2)).toEqual(NONE);
+    expect(process.exitCode).toBe(1);
+    const out = logs.join("\n");
+    expect(out).toContain(
+      "잠시 뒤 백업 도구(node server/scripts/backup-db.js)를 실행하세요. 참여 코드 없이 같은 반영부터 다시 하고",
+    );
+    expect(out).not.toContain("같은 명령을 다시 실행");
+
+    // 같은 코드로 다시 돌리면 발급 명단에도 등록에도 없어 반영 전에 멈춘다
+    process.exitCode = undefined;
+    const checkpoint = vi.fn(async () => {});
+    expect(
+      await main({ argv: [LEGACY_CODE, "--confirm"], env, now, checkpoint }),
+    ).toBeNull();
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+
+    // 안내한 백업 도구는 코드 없이 WAL을 끝까지 반영한다
+    process.exitCode = undefined;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const wal = `${TEST_DB_PATH}-wal`;
+    expect(fs.statSync(wal).size).toBeGreaterThan(0);
+    const backupDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "delete-participant-backup-"),
+    );
+    try {
+      await runBackup({
+        dbPath: TEST_DB_PATH,
+        backupDir,
+        retentionDays: 14,
+        encryptionKey: KEY,
+        offsite: { env: {} },
+        checkpoint: { attempts: 3, waitMs: 0 },
+      });
+      expect(process.exitCode).toBeUndefined();
+      expect(logs.join("\n")).toContain("[backup] 완료");
+      expect(fs.statSync(wal).size).toBe(0);
+    } finally {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    }
   });
 
   it("발급만 되고 등록이 없는 코드는 0건으로 정상 종료하고, 어디에도 없는 코드는 실패로 끝낸다", async () => {
