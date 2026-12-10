@@ -257,6 +257,22 @@ describe("formatDetail·printResult — 터미널 출력", () => {
     expect(text).toContain("(연구 종료)");
   });
 
+  it("운영 일지와 철회 기록에 적을 ID 지문과 코드 지문을 보이고, 코드가 없으면 코드 지문을 (none)으로 둔다", () => {
+    const noCodeId = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+    insertParticipant(db);
+    insertParticipant(db, { anonymousId: noCodeId, code: null });
+
+    const withCode = formatDetail(lookup(db, UUID, { now: NOW }).matches[0]);
+    const withoutCode = formatDetail(
+      lookup(db, noCodeId, { now: NOW }).matches[0],
+    );
+
+    expect(withCode).toContain(`ID 지문       : ${sha10(UUID)}`);
+    expect(withCode).toContain(`코드 지문     : ${sha10("VL-AB12")}`);
+    expect(withoutCode).toContain(`ID 지문       : ${sha10(noCodeId)}`);
+    expect(withoutCode).toContain("코드 지문     : (none)");
+  });
+
   it("최근 오늘 리뷰가 있으면 날짜·상태·출처·생성 시각을 한 줄로 보인다", () => {
     insertParticipant(db);
     db.prepare(
