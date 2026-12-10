@@ -181,6 +181,9 @@ function formatDetail(d) {
   const lines = [
     `anonymousId   : ${d.anonymousId}`,
     `참여 코드     : ${d.participantCode ?? "(없음)"}`,
+    // 운영 일지·철회 기록에는 원본 대신 이 값을 적는다. 이 도구에 다시 넣으면 같은 참여자를 찾는다
+    `ID 지문       : ${fingerprint(d.anonymousId)}`,
+    `코드 지문     : ${fingerprint(d.participantCode)}`,
     `그룹          : ${d.groupCode}${d.isTest ? " (TEST — 분석·감시 대상 아님)" : ""}`,
     `installDate   : ${d.installDate}`,
     `연구 일차     : ${d.studyDay}일차 / ${d.totalDays}일${d.studyEnded ? " (연구 종료)" : ""}`,
