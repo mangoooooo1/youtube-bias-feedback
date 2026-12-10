@@ -55,7 +55,12 @@ function parseArgs(argv) {
       allowPositionals: true,
     });
   } catch (err) {
-    throw new Error(`인자를 읽지 못했습니다: ${err.message}\n${USAGE}`, {
+    // Node 메시지는 친 값을 그대로 담을 수 있어(--VL-AAA2) 옮기지 않는다. cause는 출력하지 않는다
+    const reason =
+      err.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION"
+        ? "알 수 없는 옵션(쓸 수 있는 것은 --confirm뿐, 참여 코드 앞에는 -를 붙이지 않는다)"
+        : "옵션 형식이 맞지 않음(--confirm에는 값을 붙이지 않는다)";
+    throw new Error(`인자를 읽지 못했습니다: ${reason}\n${USAGE}`, {
       cause: err,
     });
   }
@@ -80,10 +85,11 @@ const quoteIdent = (name) => `"${name.replaceAll('"', '""')}"`;
 
 /** anonymousId 칸이 있는 테이블(이름순). 테이블이 늘어도 삭제에서 빠지지 않게 DB에서 찾는다 */
 function findParticipantTables(db) {
+  // LIKE는 _를 아무 글자로 봐 sqliteNotes까지 뺀다. GLOB은 sqlite_ 그대로 비교한다
   return db
     .prepare(
       `SELECT m.name FROM sqlite_master m
-        WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'
+        WHERE m.type = 'table' AND m.name NOT GLOB 'sqlite_*'
           AND EXISTS (
             SELECT 1 FROM pragma_table_info(m.name) c
              WHERE c.name = 'anonymousId' COLLATE NOCASE
@@ -207,7 +213,7 @@ function formatReport({ plan, confirm, processedAt, checkpoint }) {
   if (confirm) {
     lines.push(
       `WAL 반영 : ${checkpoint}`,
-      "다음 할 일: 백업본·연결 명단을 운영 절차대로 처리하고, 다음 날 같은 코드로 미리보기를 돌려 0건인지 확인한다.",
+      "다음 할 일: 지금과 분석용 사본을 만들기 직전에 같은 코드로 미리보기를 돌려 0건인지 확인하고, 백업본·연결 명단을 운영 절차대로 처리한다.",
     );
   }
   return lines.join("\n");
