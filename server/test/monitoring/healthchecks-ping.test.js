@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import net from "net";
 import {
   pingSuccess,
   pingFail,
@@ -142,6 +143,99 @@ describe("네트워크 오류 처리", () => {
     const result = await pingFail("PING_URL", "상세", { env, fetchImpl });
 
     expect(result).toEqual({ skipped: false, ok: false, error: "HTTP 500" });
+  });
+});
+
+describe("연결 실패 원인 기록", () => {
+  const env = { PING_URL: "https://hc-ping.com/abc-123" };
+  const connectError = (code, address) =>
+    Object.assign(new Error(`connect ${code} ${address}:443`), {
+      code,
+      address,
+      port: 443,
+    });
+
+  it("여러 주소의 연결 실패가 cause에 묶여 오면 주소마다 코드와 주소를 error에 붙인다", async () => {
+    const cause = Object.assign(
+      new AggregateError([
+        connectError("ETIMEDOUT", "178.63.26.145"),
+        connectError("ENETUNREACH", "2a01:4f8:141:4258::2"),
+      ]),
+      { code: "ETIMEDOUT" },
+    );
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValue(new TypeError("fetch failed", { cause }));
+
+    const result = await pingSuccess("PING_URL", { env, fetchImpl });
+
+    expect(result).toEqual({
+      skipped: false,
+      ok: false,
+      error:
+        "fetch failed (ETIMEDOUT 178.63.26.145:443, ENETUNREACH 2a01:4f8:141:4258::2:443)",
+    });
+  });
+
+  it("cause가 주소 없는 오류 하나면 그 코드만 붙인다", async () => {
+    const cause = Object.assign(new Error("unable to get local issuer"), {
+      code: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+    });
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValue(new TypeError("fetch failed", { cause }));
+
+    const result = await pingFail("PING_URL", "상세", { env, fetchImpl });
+
+    expect(result.error).toBe(
+      "fetch failed (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)",
+    );
+  });
+
+  it("cause에 코드가 없으면 메시지를 붙인다", async () => {
+    const cause = new Error("other side closed");
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValue(new TypeError("fetch failed", { cause }));
+
+    const result = await pingSuccess("PING_URL", { env, fetchImpl });
+
+    expect(result.error).toBe("fetch failed (other side closed)");
+  });
+});
+
+describe("주소당 연결 대기 시간", () => {
+  const env = { PING_URL: "https://hc-ping.com/abc-123" };
+  let original;
+
+  beforeEach(() => {
+    original = net.getDefaultAutoSelectFamilyAttemptTimeout();
+  });
+
+  afterEach(() => {
+    net.setDefaultAutoSelectFamilyAttemptTimeout(original);
+  });
+
+  it("Node 기본값(250ms)이면 보내기 전에 2000ms로 늘린다", async () => {
+    net.setDefaultAutoSelectFamilyAttemptTimeout(250);
+    let seen;
+    const fetchImpl = vi.fn(async () => {
+      seen = net.getDefaultAutoSelectFamilyAttemptTimeout();
+      return { ok: true };
+    });
+
+    await pingSuccess("PING_URL", { env, fetchImpl });
+
+    expect(seen).toBe(2000);
+  });
+
+  it("이미 더 길게 잡혀 있으면 줄이지 않는다", async () => {
+    net.setDefaultAutoSelectFamilyAttemptTimeout(5000);
+    const fetchImpl = vi.fn().mockResolvedValue({ ok: true });
+
+    await pingSuccess("PING_URL", { env, fetchImpl });
+
+    expect(net.getDefaultAutoSelectFamilyAttemptTimeout()).toBe(5000);
   });
 });
 
