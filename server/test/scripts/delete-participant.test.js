@@ -243,6 +243,39 @@ describe("findParticipantTables", () => {
     ).toEqual([OTHER]);
     mem.close();
   });
+
+  it("sqlite로 시작하지만 내부 테이블이 아닌 이름(sqliteNotes)도 찾아 지우고, 내부 테이블은 목록에 넣지 않는다", () => {
+    const mem = new Database(":memory:");
+    mem.exec(`
+      CREATE TABLE participants (id INTEGER PRIMARY KEY AUTOINCREMENT, anonymousId TEXT, participantCode TEXT, group_code TEXT);
+      CREATE TABLE issued_codes (code TEXT PRIMARY KEY, group_code TEXT);
+      CREATE TABLE sqliteNotes (anonymousId TEXT);
+    `);
+    mem
+      .prepare(
+        "INSERT INTO participants (anonymousId, participantCode, group_code) VALUES (?, ?, 'EXP')",
+      )
+      .run(TARGET, TARGET_CODE);
+    mem.prepare("INSERT INTO sqliteNotes VALUES (?)").run(TARGET);
+    mem.prepare("INSERT INTO sqliteNotes VALUES (?)").run(OTHER);
+    mem.exec("ANALYZE"); // 내부 테이블 sqlite_stat1을 만든다(sqlite_sequence는 AUTOINCREMENT가 만든다)
+    expect(
+      mem
+        .prepare("SELECT name FROM sqlite_master WHERE name GLOB 'sqlite_*'")
+        .pluck()
+        .all(),
+    ).toEqual(expect.arrayContaining(["sqlite_sequence", "sqlite_stat1"]));
+
+    expect(findParticipantTables(mem)).toEqual(["participants", "sqliteNotes"]);
+    expect(deleteParticipant(mem, TARGET_CODE).counts).toEqual({
+      participants: 1,
+      sqliteNotes: 1,
+    });
+    expect(
+      mem.prepare("SELECT anonymousId FROM sqliteNotes").pluck().all(),
+    ).toEqual([OTHER]);
+    mem.close();
+  });
 });
 
 describe("planDeletion", () => {
@@ -526,7 +559,7 @@ describe("main — 암호화 DB 파일로 실행", () => {
     expect(out).toContain("테이블별 지운 행:");
     expect(out).toContain("WAL 반영 : 끝남");
     expect(out).toContain(
-      "다음 날 같은 코드로 미리보기를 돌려 0건인지 확인한다",
+      "지금과 분석용 사본을 만들기 직전에 같은 코드로 미리보기를 돌려 0건인지 확인하고",
     );
     expect(out).not.toContain(TARGET);
     expect(out).not.toContain(TARGET_CODE);
@@ -609,6 +642,18 @@ describe("main — 암호화 DB 파일로 실행", () => {
       expect(errors.at(-1)).toContain(message);
     }
     expect(fs.existsSync(missing)).toBe(false);
+  });
+
+  it("참여 코드를 옵션처럼 쳐도(--VL-AAA2) 오류 문구에 원문을 넣지 않고 고정 문구로 안내한다", async () => {
+    for (const argv of [["--VL-AAA2"], ["--vl-aaa2=x"]]) {
+      process.exitCode = undefined;
+      expect(await main({ argv, env, now })).toBeNull();
+      expect(process.exitCode).toBe(1);
+      const message = errors.at(-1);
+      expect(message.toUpperCase()).not.toContain(TARGET_CODE);
+      expect(message).toContain("인자를 읽지 못했습니다: 알 수 없는 옵션");
+    }
+    expect(logs).toEqual([]);
   });
 
   it("키가 틀리면 아무것도 읽지 못하고 오류로 멈춘다", async () => {
