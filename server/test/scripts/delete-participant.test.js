@@ -33,10 +33,7 @@ const { db, initializeDB } = require("../../db.js");
 initializeDB();
 
 const { fingerprint } = require("../../scripts/fingerprint.js");
-const {
-  checkpointFully,
-  main: runBackup,
-} = require("../../scripts/backup-db.js");
+const { checkpointFully } = require("../../scripts/backup-db.js");
 const {
   parseArgs,
   findParticipantTables,
@@ -210,6 +207,17 @@ describe("parseArgs", () => {
     [["VL-AAA2", "--confirm=yes"], "인자를 읽지 못했습니다"],
   ])("%j는 거부한다", (argv, message) => {
     expect(() => parseArgs(argv)).toThrow(message);
+  });
+
+  it("--checkpoint만 쓰면 반영만 하고, 참여 코드·--confirm과 함께 쓰거나 두 번 쓰면 거부한다", () => {
+    expect(parseArgs(["--checkpoint"])).toEqual({ checkpointOnly: true });
+    for (const [argv, message] of [
+      [["--checkpoint", "VL-AAA2"], "--checkpoint에는 참여 코드를 붙이지 않음"],
+      [["--checkpoint", "--confirm"], "--checkpoint와 --confirm을 함께 씀"],
+      [["--checkpoint", "--checkpoint"], "--checkpoint 2번 씀"],
+    ]) {
+      expect(() => parseArgs(argv)).toThrow(message);
+    }
   });
 });
 
@@ -630,7 +638,7 @@ describe("main — 암호화 DB 파일로 실행", () => {
     expect(rowsOf(TARGET)).toEqual(NONE);
     expect(process.exitCode).toBe(1);
     expect(logs.join("\n")).toContain(
-      "WAL 반영 : 덜 끝남(WAL 체크포인트가 끝나지 않았습니다(3회 시도)). 삭제는 반영됐습니다. 잠시 뒤 백업 도구(node server/scripts/backup-db.js)를 실행하세요. 참여 코드 없이 같은 반영부터 다시 하고, 끝나지 않으면 검증 실패로 알립니다.",
+      `WAL 반영 : 덜 끝남(WAL 체크포인트가 끝나지 않았습니다(3회 시도)). 삭제는 반영됐습니다(대상 DB: ${path.resolve(TEST_DB_PATH)}). 잠시 뒤 같은 환경(SOURCE_DB_PATH 그대로)에서 반영만 다시 하세요: node server/scripts/delete-participant.js --checkpoint`,
     );
 
     process.exitCode = undefined;
@@ -649,7 +657,7 @@ describe("main — 암호화 DB 파일로 실행", () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it("발급 명단에 없는 옛 등록(TEST 코드)을 지우다 반영이 덜 끝나면, 같은 코드로는 다시 못 찾으니 코드가 필요 없는 백업 도구를 안내하고 그 도구로 반영이 끝난다", async () => {
+  it("발급 명단에 없는 옛 등록(TEST 코드)을 지우다 반영이 덜 끝나면, 같은 코드로는 다시 못 찾으니 코드 없이 같은 DB를 반영하는 --checkpoint를 안내하고 그 명령으로 반영이 끝난다", async () => {
     const LEGACY_CODE = "TEST-EXP";
     addParticipant(TARGET_2, LEGACY_CODE, LEGACY_CODE);
     await main({
@@ -663,10 +671,12 @@ describe("main — 암호화 DB 파일로 실행", () => {
     expect(rowsOf(TARGET_2)).toEqual(NONE);
     expect(process.exitCode).toBe(1);
     const out = logs.join("\n");
+    expect(out).toContain(`대상 DB: ${path.resolve(TEST_DB_PATH)}`);
     expect(out).toContain(
-      "잠시 뒤 백업 도구(node server/scripts/backup-db.js)를 실행하세요. 참여 코드 없이 같은 반영부터 다시 하고",
+      "node server/scripts/delete-participant.js --checkpoint",
     );
     expect(out).not.toContain("같은 명령을 다시 실행");
+    expect(out).not.toContain("backup-db.js");
 
     // 같은 코드로 다시 돌리면 발급 명단에도 등록에도 없어 반영 전에 멈춘다
     process.exitCode = undefined;
@@ -677,29 +687,50 @@ describe("main — 암호화 DB 파일로 실행", () => {
     expect(checkpoint).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
 
-    // 안내한 백업 도구는 코드 없이 WAL을 끝까지 반영한다
+    // 안내한 명령은 같은 SOURCE_DB_PATH(기본이 아닌 경로)의 WAL을 코드 없이 끝까지 반영한다
     process.exitCode = undefined;
-    vi.spyOn(console, "warn").mockImplementation(() => {});
     const wal = `${TEST_DB_PATH}-wal`;
     expect(fs.statSync(wal).size).toBeGreaterThan(0);
-    const backupDir = fs.mkdtempSync(
-      path.join(os.tmpdir(), "delete-participant-backup-"),
+    const before = snapshot();
+    const report = await main({ argv: ["--checkpoint"], env, now });
+    expect(report.checkpoint).toBe("끝남");
+    expect(fs.statSync(wal).size).toBe(0);
+    expect(snapshot()).toEqual(before);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("--checkpoint는 아무것도 지우지 않고 대상 DB의 WAL만 반영하며, 반영이 덜 끝나면 실패로 끝난다", async () => {
+    const before = snapshot();
+    const report = await main({ argv: ["--checkpoint"], env, now });
+    expect(snapshot()).toEqual(before);
+    expect(fs.statSync(`${TEST_DB_PATH}-wal`).size).toBe(0);
+    expect(report).toEqual({
+      checkpointOnly: true,
+      dbPath: path.resolve(TEST_DB_PATH),
+      processedAt: now,
+      checkpoint: "끝남",
+    });
+    const out = logs.join("\n");
+    expect(out).toContain("WAL 반영만 — 지우지 않습니다");
+    expect(out).toContain(`대상 DB  : ${path.resolve(TEST_DB_PATH)}`);
+    expect(out).toContain("처리 시각 : 2026-12-21T19:00:00+09:00");
+    expect(out).toContain("WAL 반영 : 끝남");
+    expect(process.exitCode).toBeUndefined();
+
+    logs.length = 0;
+    await main({
+      argv: ["--checkpoint"],
+      env,
+      now,
+      checkpoint: async () => {
+        throw new Error("WAL 체크포인트가 끝나지 않았습니다(3회 시도)");
+      },
+    });
+    expect(process.exitCode).toBe(1);
+    expect(logs.join("\n")).toContain(
+      "WAL 반영 : 덜 끝남(WAL 체크포인트가 끝나지 않았습니다(3회 시도)). 잠시 뒤 다시 실행하세요.",
     );
-    try {
-      await runBackup({
-        dbPath: TEST_DB_PATH,
-        backupDir,
-        retentionDays: 14,
-        encryptionKey: KEY,
-        offsite: { env: {} },
-        checkpoint: { attempts: 3, waitMs: 0 },
-      });
-      expect(process.exitCode).toBeUndefined();
-      expect(logs.join("\n")).toContain("[backup] 완료");
-      expect(fs.statSync(wal).size).toBe(0);
-    } finally {
-      fs.rmSync(backupDir, { recursive: true, force: true });
-    }
+    expect(snapshot()).toEqual(before);
   });
 
   it("발급만 되고 등록이 없는 코드는 0건으로 정상 종료하고, 어디에도 없는 코드는 실패로 끝낸다", async () => {
