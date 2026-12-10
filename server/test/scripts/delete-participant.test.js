@@ -586,15 +586,15 @@ describe("main — 암호화 DB 파일로 실행", () => {
     const out = logs.join("\n");
     expect(out).toContain("미리보기 — DB는 바뀌지 않았습니다");
     expect(out).toContain("처리 시각 : 2026-12-21T19:00:00+09:00");
-    expect(out).toContain(
-      `코드 지문 : ${fingerprint(TARGET_CODE)} (발급 명단 집단: EXP)`,
-    );
+    expect(out).toContain("발급 명단 집단 : EXP");
     expect(out).toContain(`anonymousId 지문 ${fingerprint(TARGET)}  집단 EXP`);
     expect(out).toContain("테이블별 지울 행:");
     expect(out).toMatch(/video_events\s+2/);
     expect(out).toContain("합계 9");
     expect(out).not.toContain(TARGET);
     expect(out).not.toContain(TARGET_CODE);
+    // 코드는 경우의 수가 작아 지문으로도 되돌릴 수 있어 코드 지문은 내지 않는다
+    expect(out).not.toContain(fingerprint(TARGET_CODE));
     expect(out).not.toContain("WAL 반영");
     expect(process.exitCode).toBeUndefined();
   });
@@ -614,6 +614,7 @@ describe("main — 암호화 DB 파일로 실행", () => {
     );
     expect(out).not.toContain(TARGET);
     expect(out).not.toContain(TARGET_CODE);
+    expect(out).not.toContain(fingerprint(TARGET_CODE));
     expect(process.exitCode).toBeUndefined();
   });
 
@@ -714,9 +715,10 @@ describe("main — 암호화 DB 파일로 실행", () => {
 
     expect(await main({ argv: ["VL-ZZZ9", "--confirm"], env, now })).toBeNull();
     expect(process.exitCode).toBe(1);
-    expect(errors.join("\n")).toContain(
-      `이 코드(지문 ${fingerprint("VL-ZZZ9")})는 발급 명단에도 등록에도 없습니다`,
-    );
+    const message = errors.join("\n");
+    expect(message).toContain("이 코드는 발급 명단에도 등록에도 없습니다");
+    expect(message).not.toContain("VL-ZZZ9");
+    expect(message).not.toContain(fingerprint("VL-ZZZ9"));
     expect(snapshot()).toEqual(before);
   });
 

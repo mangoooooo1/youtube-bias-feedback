@@ -257,7 +257,7 @@ describe("formatDetail·printResult — 터미널 출력", () => {
     expect(text).toContain("(연구 종료)");
   });
 
-  it("운영 일지와 철회 기록에 적을 ID 지문과 코드 지문을 보이고, 코드가 없으면 코드 지문을 (none)으로 둔다", () => {
+  it("운영 일지와 철회 기록에 적을 ID 지문만 보이고, 코드 지문은 보이지 않는다(코드는 경우의 수가 작아 지문으로도 되돌릴 수 있다)", () => {
     const noCodeId = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
     insertParticipant(db);
     insertParticipant(db, { anonymousId: noCodeId, code: null });
@@ -268,9 +268,10 @@ describe("formatDetail·printResult — 터미널 출력", () => {
     );
 
     expect(withCode).toContain(`ID 지문       : ${sha10(UUID)}`);
-    expect(withCode).toContain(`코드 지문     : ${sha10("VL-AB12")}`);
+    expect(withCode).not.toContain(sha10("VL-AB12"));
+    expect(withCode).not.toContain("코드 지문");
     expect(withoutCode).toContain(`ID 지문       : ${sha10(noCodeId)}`);
-    expect(withoutCode).toContain("코드 지문     : (none)");
+    expect(withoutCode).not.toContain("코드 지문");
   });
 
   it("최근 오늘 리뷰가 있으면 날짜·상태·출처·생성 시각을 한 줄로 보인다", () => {
