@@ -6,8 +6,8 @@
  * --confirm을 붙이면 anonymousId 칸이 있는 모든 테이블에서 한 트랜잭션으로 지운다. 센 수와 지운 수가
  * 다르거나 지운 뒤 남은 행이 있으면 전부 되돌린다. 지운 행의 글자가 파일에 남지 않게 secure_delete를 켜고,
  * 같은 트랜잭션에서 그 테이블들의 인덱스를 새로 만든다(인덱스 페이지에 ID가 남는 경우가 있다).
- * 끝나면 WAL을 파일에 반영한다. 반영이 덜 끝나면 백업 도구를 실행한다(참여 코드 없이 같은 반영부터 한다.
- * 발급 명단에 없는 코드는 지운 뒤 다시 돌리면 찾지 못한다).
+ * 끝나면 WAL을 파일에 반영한다. 반영이 덜 끝나면 같은 DB 경로로 --checkpoint를 실행한다(참여 코드 없이
+ * 반영만 한다. 발급 명단에 없는 코드는 지운 뒤 다시 돌리면 찾지 못한다).
  *
  * 지우지 않는 것: issued_codes(코드·집단만 있고, 같은 코드를 다른 집단으로 다시 넣는 실수를 seed-codes가
  * 막게 남긴다), video_metadata·channel_metadata(참여자 식별자 없음). 백업본·연결 명단은 운영 절차로 처리한다.
@@ -19,6 +19,7 @@
  * 사용:
  *   node server/scripts/delete-participant.js <참여 코드>            미리보기
  *   node server/scripts/delete-participant.js <참여 코드> --confirm  삭제
+ *   node server/scripts/delete-participant.js --checkpoint           지우지 않고 WAL 반영만
  *   (DB 경로는 SOURCE_DB_PATH로 바꿀 수 있다. 기본 server/youtube_bias.db)
  */
 const fs = require("fs");
@@ -36,23 +37,28 @@ const DEFAULT_DB_PATH = path.join(__dirname, "..", "youtube_bias.db");
 // 실행 중인 서버와 쓰기 잠금이 겹쳐도 바로 실패하지 않게 서버와 같은 값을 둔다
 const BUSY_TIMEOUT_MS = 5000;
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
-const USAGE =
-  "사용: node server/scripts/delete-participant.js <참여 코드> [--confirm]";
+const USAGE = [
+  "사용: node server/scripts/delete-participant.js <참여 코드> [--confirm]",
+  "      node server/scripts/delete-participant.js --checkpoint  (지우지 않고 WAL 반영만)",
+].join("\n");
 const KEPT =
   "issued_codes(코드·집단), video_metadata·channel_metadata(참여자 식별자 없음)";
 
 /**
- * 명령줄 인자를 읽는다. 참여 코드는 정확히 하나, --confirm은 많아야 한 번.
+ * 명령줄 인자를 읽는다. 참여 코드는 정확히 하나, --confirm은 많아야 한 번. --checkpoint는 혼자만 쓴다.
  * util.parseArgs는 같은 옵션이 두 번 와도 말없이 받으므로 횟수를 따로 센다.
  * @param {string[]} argv
- * @returns {{code: string, confirm: boolean}}
+ * @returns {{code: string, confirm: boolean} | {checkpointOnly: true}}
  */
 function parseArgs(argv) {
   let parsed;
   try {
     parsed = util.parseArgs({
       args: argv,
-      options: { confirm: { type: "boolean", multiple: true } },
+      options: {
+        confirm: { type: "boolean", multiple: true },
+        checkpoint: { type: "boolean", multiple: true },
+      },
       strict: true,
       allowPositionals: true,
     });
@@ -60,13 +66,31 @@ function parseArgs(argv) {
     // Node 메시지는 친 값을 그대로 담을 수 있어(--VL-AAA2) 옮기지 않는다. cause는 출력하지 않는다
     const reason =
       err.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION"
-        ? "알 수 없는 옵션(쓸 수 있는 것은 --confirm뿐, 참여 코드 앞에는 -를 붙이지 않는다)"
-        : "옵션 형식이 맞지 않음(--confirm에는 값을 붙이지 않는다)";
+        ? "알 수 없는 옵션(쓸 수 있는 것은 --confirm·--checkpoint뿐, 참여 코드 앞에는 -를 붙이지 않는다)"
+        : "옵션 형식이 맞지 않음(--confirm·--checkpoint에는 값을 붙이지 않는다)";
     throw new Error(`인자를 읽지 못했습니다: ${reason}\n${USAGE}`, {
       cause: err,
     });
   }
   const { values, positionals } = parsed;
+  const confirmCount = (values.confirm ?? []).length;
+  const checkpointCount = (values.checkpoint ?? []).length;
+  if (checkpointCount > 0) {
+    const problems = [];
+    if (positionals.length > 0) {
+      problems.push("--checkpoint에는 참여 코드를 붙이지 않음");
+    }
+    if (confirmCount > 0) problems.push("--checkpoint와 --confirm을 함께 씀");
+    if (checkpointCount > 1) {
+      problems.push(`--checkpoint ${checkpointCount}번 씀`);
+    }
+    if (problems.length > 0) {
+      throw new Error(
+        `인자에 문제가 있습니다: ${problems.join(", ")}\n${USAGE}`,
+      );
+    }
+    return { checkpointOnly: true };
+  }
   const problems = [];
   if (positionals.length === 0) problems.push("참여 코드 없음");
   if (positionals.length > 1) {
@@ -75,7 +99,6 @@ function parseArgs(argv) {
   // 등록 때와 같은 정규화(앞뒤 공백 제거·대문자)
   const code = normalizeParticipantCode(positionals[0]);
   if (positionals.length === 1 && !code) problems.push("참여 코드가 비어 있음");
-  const confirmCount = (values.confirm ?? []).length;
   if (confirmCount > 1) problems.push(`--confirm ${confirmCount}번 씀`);
   if (problems.length > 0) {
     throw new Error(`인자에 문제가 있습니다: ${problems.join(", ")}\n${USAGE}`);
@@ -226,6 +249,17 @@ function formatReport({ plan, confirm, processedAt, checkpoint }) {
   return lines.join("\n");
 }
 
+/** WAL 반영 결과 문구. 덜 끝나면 실패로 끝나게 한다 */
+async function runCheckpoint(db, checkpoint, retryHint) {
+  try {
+    await checkpoint(db);
+    return "끝남";
+  } catch (err) {
+    process.exitCode = 1;
+    return `덜 끝남(${err.message}). ${retryHint}`;
+  }
+}
+
 /**
  * @param {object} [options] - 생략하면 명령줄 실행과 같다(테스트에서 바꿔 넣는다)
  * @returns {Promise<object|null>} 출력한 내용의 원본. 시작 전에 멈추면 null
@@ -261,13 +295,34 @@ async function main({
 
   // server/db.js는 서버와 같은 연결이라 쓰지 않는다. 미리보기는 읽기 전용으로 연다
   const db = new Database(dbPath, {
-    readonly: !args.confirm,
+    readonly: !(args.confirm || args.checkpointOnly),
     fileMustExist: true,
   });
   try {
     db.pragma("cipher = 'sqlcipher'");
     db.key(Buffer.from(key));
     db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    if (args.checkpointOnly) {
+      const report = {
+        checkpointOnly: true,
+        dbPath: path.resolve(dbPath),
+        processedAt: now,
+        checkpoint: await runCheckpoint(
+          db,
+          checkpoint,
+          "잠시 뒤 다시 실행하세요.",
+        ),
+      };
+      console.log(
+        [
+          "[delete-participant] WAL 반영만 — 지우지 않습니다",
+          `대상 DB  : ${report.dbPath}`,
+          `처리 시각 : ${kstIso(now)}`,
+          `WAL 반영 : ${report.checkpoint}`,
+        ].join("\n"),
+      );
+      return report;
+    }
     const plan = args.confirm
       ? deleteParticipant(db, args.code)
       : previewDeletion(db, args.code);
@@ -278,17 +333,14 @@ async function main({
       process.exitCode = 1;
       return null;
     }
-    let checkpointResult = null;
-    if (args.confirm) {
-      try {
-        await checkpoint(db);
-        checkpointResult = "끝남";
-      } catch (err) {
-        // 발급 명단에 없는 코드는 다시 돌리면 찾지 못하니, 코드 없이 같은 반영을 하는 백업 도구로 안내한다
-        checkpointResult = `덜 끝남(${err.message}). 삭제는 반영됐습니다. 잠시 뒤 백업 도구(node server/scripts/backup-db.js)를 실행하세요. 참여 코드 없이 같은 반영부터 다시 하고, 끝나지 않으면 검증 실패로 알립니다.`;
-        process.exitCode = 1;
-      }
-    }
+    // 발급 명단에 없는 코드는 다시 돌리면 찾지 못하니, 코드 없이 같은 DB를 반영하는 --checkpoint로 안내한다
+    const checkpointResult = args.confirm
+      ? await runCheckpoint(
+          db,
+          checkpoint,
+          `삭제는 반영됐습니다(대상 DB: ${path.resolve(dbPath)}). 잠시 뒤 같은 환경(SOURCE_DB_PATH 그대로)에서 반영만 다시 하세요: node server/scripts/delete-participant.js --checkpoint`,
+        )
+      : null;
     const report = {
       plan,
       confirm: args.confirm,
