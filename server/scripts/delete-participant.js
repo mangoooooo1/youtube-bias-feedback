@@ -2,11 +2,12 @@
 /**
  * 참여 코드로 한 참여자의 행을 연구 DB에서 지운다(철회·중도 탈락)
  *
- * 기본은 미리보기다. 그 코드로 등록된 참여자와 테이블별 지울 행 수만 보여 주고 DB는 읽기 전용으로 연다.
+ * 기본은 미리보기다. 그 코드로 등록된 참여자와 테이블별 지울 행 수를 한 시점에서 읽어 보여 주고 DB는 읽기 전용으로 연다.
  * --confirm을 붙이면 anonymousId 칸이 있는 모든 테이블에서 한 트랜잭션으로 지운다. 센 수와 지운 수가
  * 다르거나 지운 뒤 남은 행이 있으면 전부 되돌린다. 지운 행의 글자가 파일에 남지 않게 secure_delete를 켜고,
  * 같은 트랜잭션에서 그 테이블들의 인덱스를 새로 만든다(인덱스 페이지에 ID가 남는 경우가 있다).
- * 끝나면 WAL을 파일에 반영한다. 반영이 덜 끝나면 같은 명령을 다시 실행한다(지울 행 0, 반영만 다시 한다).
+ * 끝나면 WAL을 파일에 반영한다. 반영이 덜 끝나면 백업 도구를 실행한다(참여 코드 없이 같은 반영부터 한다.
+ * 발급 명단에 없는 코드는 지운 뒤 다시 돌리면 찾지 못한다).
  *
  * 지우지 않는 것: issued_codes(코드·집단만 있고, 같은 코드를 다른 집단으로 다시 넣는 실수를 seed-codes가
  * 막게 남긴다), video_metadata·channel_metadata(참여자 식별자 없음). 백업본·연결 명단은 운영 절차로 처리한다.
@@ -141,6 +142,11 @@ function planDeletion(db, code) {
   return { code, issuedGroup, participants, tables, counts };
 }
 
+/** 미리보기. 조회 사이에 다른 연결의 커밋이 섞이지 않게 한 읽기 트랜잭션에서 센다 */
+function previewDeletion(db, code) {
+  return db.transaction(() => planDeletion(db, code))();
+}
+
 /**
  * 한 트랜잭션 안에서 세고 지우고 인덱스를 새로 만든다. 서버가 그사이 행을 더하지 못하게 처음부터 쓰기 잠금(IMMEDIATE)을 잡는다.
  * 센 수와 지운 수가 다르거나 지운 뒤 남은 행이 있으면 throw해 전부 되돌린다.
@@ -263,7 +269,7 @@ async function main({
     db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
     const plan = args.confirm
       ? deleteParticipant(db, args.code)
-      : planDeletion(db, args.code);
+      : previewDeletion(db, args.code);
     if (plan.participants.length === 0 && plan.issuedGroup === null) {
       console.error(
         `[delete-participant] 이 코드(지문 ${fingerprint(args.code)})는 발급 명단에도 등록에도 없습니다. 코드를 다시 확인하세요.`,
@@ -277,7 +283,8 @@ async function main({
         await checkpoint(db);
         checkpointResult = "끝남";
       } catch (err) {
-        checkpointResult = `덜 끝남(${err.message}). 삭제는 반영됐습니다. 잠시 뒤 같은 명령을 다시 실행하세요.`;
+        // 발급 명단에 없는 코드는 다시 돌리면 찾지 못하니, 코드 없이 같은 반영을 하는 백업 도구로 안내한다
+        checkpointResult = `덜 끝남(${err.message}). 삭제는 반영됐습니다. 잠시 뒤 백업 도구(node server/scripts/backup-db.js)를 실행하세요. 참여 코드 없이 같은 반영부터 다시 하고, 끝나지 않으면 검증 실패로 알립니다.`;
         process.exitCode = 1;
       }
     }
@@ -305,6 +312,7 @@ module.exports = {
   parseArgs,
   findParticipantTables,
   planDeletion,
+  previewDeletion,
   deleteParticipant,
   formatReport,
   main,
