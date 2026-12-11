@@ -197,13 +197,60 @@ function checkPrevious(wave, participants, previous) {
   }
 }
 
+const countByStratum = (rows) =>
+  Object.fromEntries(
+    STRATA.map((s) => [s, countGroups(rows.filter((r) => r.stratum === s))]),
+  );
+
+/** 앞에서부터 하나씩 고정해 만든 순열이라 items 순서 기준 사전순이고, 첫 번째는 items 그대로다 */
+const permutations = (items) =>
+  items.length <= 1
+    ? [items]
+    : items.flatMap((item, i) =>
+        permutations([...items.slice(0, i), ...items.slice(i + 1)]).map(
+          (rest) => [item, ...rest],
+        ),
+      );
+
+/**
+ * 해시 순서의 순열 가운데 이번 차수까지 합친 층 번호별 |EXP−CON|의 최댓값, 같으면 합이 가장 작은 첫 순서를 고른다.
+ * 한 줄로 이어 번갈아 넣으면 홀수 인원 층만 한 명이 남고 다음 층의 시작 집단이 바뀐다.
+ * 앞 차수가 없으면 모든 순서의 점수가 같아 해시 순서가 된다.
+ */
+function chooseStrataOrder(hashOrder, sizes, previous, startGroup) {
+  const before = countByStratum(previous);
+  let best = null;
+  for (const order of permutations(hashOrder)) {
+    const gaps = Object.fromEntries(
+      STRATA.map((s) => [s, before[s].EXP - before[s].CON]),
+    );
+    let next = startGroup;
+    for (const s of order) {
+      if (sizes[s] % 2 === 1) {
+        gaps[s] += next === "EXP" ? 1 : -1;
+        next = next === "EXP" ? "CON" : "EXP";
+      }
+    }
+    const abs = Object.values(gaps).map(Math.abs);
+    const score = [Math.max(...abs), abs.reduce((a, b) => a + b, 0)];
+    if (
+      best === null ||
+      score[0] < best.score[0] ||
+      (score[0] === best.score[0] && score[1] < best.score[1])
+    ) {
+      best = { order, score };
+    }
+  }
+  return best.order;
+}
+
 /**
  * 한 차수를 층화해 배정한다. 같은 입력·시드면 입력 순서와 상관없이 같은 결과다.
  * @param {object} args
  * @param {number} args.wave
  * @param {string} args.seed - 숫자 문자열
  * @param {{id: string, age: number, hours: number}[]} args.participants - 이번 차수 배정 대상
- * @param {{wave: number, id: string, age: number, hours: number, group: string}[]} [args.previous] - 앞 차수 결과
+ * @param {{wave: number, id: string, age: number, hours: number, stratum: number, group: string}[]} [args.previous] - 앞 차수 결과
  */
 function assignWave({ wave, seed, participants, previous = [] }) {
   assertWave(wave);
@@ -218,18 +265,21 @@ function assignWave({ wave, seed, participants, previous = [] }) {
   const stratumOf = (p) =>
     1 + (p.age > boundaries.age ? 2 : 0) + (p.hours > boundaries.hours ? 1 : 0);
 
-  const strataOrder = STRATA.map((stratum) => ({
+  const hashOrder = STRATA.map((stratum) => ({
     stratum,
     key: sha256Hex(`${seed}:stratum${stratum}`),
   }))
     .sort(byKey)
     .map((s) => s.stratum);
-  const line = strataOrder.flatMap((stratum) =>
-    participants
-      .filter((p) => stratumOf(p) === stratum)
-      .map((p) => ({ p, key: sha256Hex(`${seed}:${p.id}`) }))
-      .sort(byKey)
-      .map(({ p }) => ({ ...p, stratum })),
+  const members = Object.fromEntries(
+    STRATA.map((stratum) => [
+      stratum,
+      participants
+        .filter((p) => stratumOf(p) === stratum)
+        .map((p) => ({ p, key: sha256Hex(`${seed}:${p.id}`) }))
+        .sort(byKey)
+        .map(({ p }) => ({ ...p, stratum })),
+    ]),
   );
 
   const seedGroup =
@@ -251,6 +301,14 @@ function assignWave({ wave, seed, participants, previous = [] }) {
   }
   const other = start.group === "EXP" ? "CON" : "EXP";
 
+  // 앞 차수 층 번호별 누적이 한쪽으로 쌓이지 않게 층 순서만 고른다. 차수·누적 인원 균형은 한 줄 번갈아로 그대로다
+  const strataOrder = chooseStrataOrder(
+    hashOrder,
+    Object.fromEntries(STRATA.map((s) => [s, members[s].length])),
+    previous,
+    start.group,
+  );
+  const line = strataOrder.flatMap((stratum) => members[stratum]);
   const assignments = line.map(({ id, age, hours, stratum }, index) => ({
     wave,
     id,
@@ -270,12 +328,8 @@ function assignWave({ wave, seed, participants, previous = [] }) {
     start,
     assignments,
     counts: {
-      strata: Object.fromEntries(
-        STRATA.map((s) => [
-          s,
-          countGroups(assignments.filter((a) => a.stratum === s)),
-        ]),
-      ),
+      strata: countByStratum(assignments),
+      strataCumulative: countByStratum(all),
       wave: countGroups(assignments),
       cumulative: countGroups(all),
     },
@@ -311,7 +365,8 @@ const METHOD = {
   boundary:
     "그 차수 배정 대상의 중앙값(짝수 명이면 가운데 두 값의 평균). 중앙값 이하는 낮은(적은) 구간",
   order: 'SHA-256("<시드>:<번호>")의 16진수 값이 작은 순(층 안)',
-  strataOrder: 'SHA-256("<시드>:stratum<층 번호>")의 16진수 값이 작은 순',
+  strataOrder:
+    'SHA-256("<시드>:stratum<층 번호>")의 16진수 값이 작은 순을 기준으로 한 순열 24가지를 사전순으로 보고, 이번 차수까지 합친 층 번호별 |EXP−CON|의 최댓값, 같으면 합이 가장 작은 첫 순서. 앞 차수가 없으면 모두 같아 해시 순서 그대로',
   alternation: "층 순서대로 한 줄로 이어 시작 집단부터 EXP·CON을 번갈아 배정",
   start:
     '1차수이거나 앞 차수까지 누적 인원이 같으면 SHA-256("<시드>:start")의 첫 자리가 0~7이면 EXP, 8~f면 CON. 그 밖에는 누적 인원이 적은 집단',
@@ -534,14 +589,16 @@ function buildRecord({ result, files, tool, createdAt }) {
 function formatSummary(record, { resultPath, recordPath }) {
   const fmt = (value) => (value === null ? "계산 불가" : value.toFixed(3));
   const pair = ({ EXP, CON }) => `EXP ${EXP}, CON ${CON}`;
-  const strata = Object.entries(record.counts.strata)
-    .map(([s, { EXP, CON }]) => `${s}층 ${EXP}/${CON}`)
-    .join(", ");
+  const strata = (counts) =>
+    Object.entries(counts)
+      .map(([s, { EXP, CON }]) => `${s}층 ${EXP}/${CON}`)
+      .join(", ");
   const smdLine = ({ age, hours }) => `나이 ${fmt(age)}, 시간 ${fmt(hours)}`;
   return [
     `${record.wave}차수 배정 완료(시드 ${record.seed}, 시작 ${record.start.group}: ${record.start.reason})`,
     `구간 경계: 나이 ${record.boundaries.age} 이하, 시간 ${record.boundaries.hours} 이하가 낮은 구간`,
-    `층별 인원(EXP/CON): ${strata}`,
+    `층별 인원(EXP/CON): ${strata(record.counts.strata)}`,
+    `층 번호별 누적(EXP/CON): ${strata(record.counts.strataCumulative)}`,
     `인원: 이번 차수 ${pair(record.counts.wave)} / 누적 ${pair(record.counts.cumulative)}`,
     `SMD(EXP−CON): 이번 차수 ${smdLine(record.smd.wave)} / 누적 ${smdLine(record.smd.cumulative)}`,
     `저장: ${resultPath}`,
