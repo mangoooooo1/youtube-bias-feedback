@@ -1261,6 +1261,80 @@ describe("run — 쓰기 전에 멈추는 경우", () => {
     expect(listFiles(out)).toEqual([]);
   });
 
+  const rewrite = (file, change) => {
+    const before = fs.readFileSync(file, "utf8");
+    const after = change(before);
+    expect(after).not.toBe(before);
+    fs.writeFileSync(file, after);
+  };
+  const flipGroup = (text) =>
+    text.replace(
+      /^(1,1-01,.*,)(EXP|CON)$/m,
+      (_m, head, group) => head + (group === "EXP" ? "CON" : "EXP"),
+    );
+
+  it.each([
+    [
+      "앞 차수 result.csv의 집단 칸 하나를 바꾸면",
+      (f) => rewrite(f.resultPath, flipGroup),
+      (f) => `record.json에 기록된 결과와 다릅니다: ${f.resultPath}`,
+    ],
+    [
+      "앞 차수 result.csv의 마지막 줄을 통째로 지우면",
+      (f) => rewrite(f.resultPath, (text) => text.replace(/[^\n]*\n$/, "")),
+      (f) => `record.json에 기록된 결과와 다릅니다: ${f.resultPath}`,
+    ],
+    [
+      "앞 차수 폴더에 record.json이 없으면",
+      (f) => fs.rmSync(f.recordPath),
+      (f) => `record.json이 없습니다: ${f.recordPath}`,
+    ],
+    [
+      "앞 차수 record.json이 JSON이 아니면",
+      (f) => fs.writeFileSync(f.recordPath, "{"),
+      (f) =>
+        `record.json에서 결과 해시(files.result.sha256)를 읽지 못했습니다: ${f.recordPath}`,
+    ],
+    [
+      "앞 차수 record.json에 결과 해시가 없으면",
+      (f) => fs.writeFileSync(f.recordPath, "{}"),
+      (f) =>
+        `record.json에서 결과 해시(files.result.sha256)를 읽지 못했습니다: ${f.recordPath}`,
+    ],
+  ])("%s 배정하지 않고 파일을 만들지 않는다", (_l, change, message) => {
+    const dir = newDir("prev-record");
+    // 마지막 줄(1-05)을 지워도 중앙값(나이 30, 시간 10)과 층이 그대로라 칸 검사는 통과한다
+    const input = writeInput(dir, [
+      person("1-01", 20, 1),
+      person("1-02", 30, 10),
+      person("1-03", 30, 10),
+      person("1-04", 30, 10),
+      person("1-05", 40, 20),
+    ]);
+    const wave1 = run(args({ wave: 1, seed: "1001", input, out: dir }), deps());
+    change(wave1);
+    expect(() =>
+      parseResultCsv(fs.readFileSync(wave1.resultPath, "utf8"), "result.csv"),
+    ).not.toThrow();
+    const out = newDir("prev-record-out");
+
+    expect(() =>
+      run(
+        args({
+          wave: 2,
+          seed: "1002",
+          input: writeInput(newDir("w2"), [person("2-01", 23, 10)]),
+          prev: [wave1.resultPath],
+          out,
+        }),
+        deps(),
+      ),
+    ).toThrow(
+      `앞 차수 결과가 그 차수 기록과 맞지 않아 배정하지 않았습니다.\n${message(wave1)}\n앞 차수 폴더의 result.csv를 같은 폴더의 record.json과 함께 원본 그대로 넣으세요.`,
+    );
+    expect(listFiles(out)).toEqual([]);
+  });
+
   // 호출 순서: 1번째 result.csv, 2번째 record.json
   it.each([
     [1, "result.csv"],
