@@ -3,8 +3,10 @@
 // 배정 규칙:
 // - 구간 경계는 그 차수 배정 대상의 중앙값이고, 중앙값 이하는 낮은 구간이다.
 // - 층: 1=나이 낮음·시간 적음, 2=나이 낮음·시간 많음, 3=나이 높음·시간 적음, 4=나이 높음·시간 많음.
-// - 층 안에서는 SHA-256("시드:번호")이 작은 순, 층 순서는 SHA-256("시드:stratumN")이 작은 순으로
-//   한 줄로 이어 시작 집단부터 번갈아 넣는다. 그래서 층마다, 차수 전체에서 인원 차이가 최대 1명이다.
+// - 층 안에서는 SHA-256("시드:번호")이 작은 순으로 세우고, 층을 한 줄로 이어 시작 집단부터 번갈아 넣는다.
+//   그래서 층마다, 차수 전체에서 인원 차이가 최대 1명이다.
+// - 층 순서: 1차수는 SHA-256("시드:stratumN")이 작은 순(해시 순서)이다. 2차수부터는 해시 순서의 순열 가운데
+//   앞 차수와 합친 층 번호별 |EXP−CON|의 최댓값, 같으면 합이 가장 작은 첫 순서다(METHOD.strataOrder).
 // - 시작 집단은 1차수면 시드로, 2차수부터는 앞 차수까지 누적 인원이 적은 집단이다(같으면 시드로).
 //   시드로 정할 때는 SHA-256("시드:start")의 첫 자리가 0~7이면 EXP, 8~f면 CON이다.
 // - 균형은 SMD로 기록만 하고, 결과를 보고 다시 뽑지 않는다.
@@ -117,6 +119,15 @@ function median(values) {
     ? sorted[mid]
     : (sorted[mid - 1] + sorted[mid]) / 2;
 }
+
+/** 그 차수 배정 대상의 나이·시간 중앙값. 배정과 앞 차수 결과 검사가 같은 계산을 쓴다 */
+const boundariesOf = (people) => ({
+  age: median(people.map((p) => p.age)),
+  hours: median(people.map((p) => p.hours)),
+});
+/** 중앙값 이하는 낮은(적은) 구간 */
+const stratumFor = (p, boundaries) =>
+  1 + (p.age > boundaries.age ? 2 : 0) + (p.hours > boundaries.hours ? 1 : 0);
 
 const mean = (values) => values.reduce((s, v) => s + v, 0) / values.length;
 const sampleVariance = (values) => {
@@ -258,12 +269,8 @@ function assignWave({ wave, seed, participants, previous = [] }) {
   if (participants.length === 0) throw new Error("배정할 사람이 없습니다.");
   checkPrevious(wave, participants, previous);
 
-  const boundaries = {
-    age: median(participants.map((p) => p.age)),
-    hours: median(participants.map((p) => p.hours)),
-  };
-  const stratumOf = (p) =>
-    1 + (p.age > boundaries.age ? 2 : 0) + (p.hours > boundaries.hours ? 1 : 0);
+  const boundaries = boundariesOf(participants);
+  const stratumOf = (p) => stratumFor(p, boundaries);
 
   const hashOrder = STRATA.map((stratum) => ({
     stratum,
@@ -425,6 +432,7 @@ function parseArgs(argv) {
 
 /**
  * 앞 차수 result.csv를 읽는다. 이 도구가 쓴 열 그대로여야 하고, 값은 입력 파일과 같은 규칙으로 검사한다.
+ * 층 번호는 다음 차수 층 순서를 고르는 데 쓰이므로, 차수마다 그 차수 중앙값으로 다시 계산한 층과 같아야 한다.
  * 문제가 있으면 파일 이름과 원본 줄 번호를 모아 예외를 던진다.
  * @param {string} text
  * @param {string} fileName - 메시지에 쓸 이름
@@ -443,6 +451,7 @@ function parseResultCsv(text, fileName) {
   }
 
   const rows = [];
+  const lineNos = [];
   const problems = [];
   lines.slice(headerIndex + 1).forEach((line, offset) => {
     if (isBlank(line)) return;
@@ -483,7 +492,22 @@ function parseResultCsv(text, fileName) {
       order: Number(orderText),
       group,
     });
+    lineNos.push(lineNo);
   });
+  // 값이 틀린 줄이 있으면 중앙값을 믿을 수 없어, 층은 다른 검사를 모두 통과한 뒤에 본다
+  if (problems.length === 0) {
+    const boundaries = new Map(
+      [...new Set(rows.map((r) => r.wave))].map((wave) => [
+        wave,
+        boundariesOf(rows.filter((r) => r.wave === wave)),
+      ]),
+    );
+    rows.forEach((r, i) => {
+      if (stratumFor(r, boundaries.get(r.wave)) !== r.stratum) {
+        problems.push(`${lineNos[i]}번째 줄(층이 나이·시간과 맞지 않음)`);
+      }
+    });
+  }
   if (problems.length > 0) {
     throw new Error(
       `${fileName}에 문제가 있어 배정하지 않았습니다: ${problems.join(", ")}`,
