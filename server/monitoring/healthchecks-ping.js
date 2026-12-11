@@ -1,8 +1,33 @@
 // Healthchecks.io ping 공유 헬퍼
 // 모니터링 스크립트들의 실패 유무를 알리는 유일한 통로.
 
+const net = require("net");
+
 const DEFAULT_TIMEOUT_MS = 10000;
 const MAX_BODY_LENGTH = 10000; // Healthchecks.io ping 본문(로그) 상한
+// Node 기본값 250ms는 연결에 0.26초 걸리는 hc-ping.com보다 짧아 모든 주소가 끊긴다
+const MIN_CONNECT_ATTEMPT_MS = 2000;
+
+// 더 길게 잡힌 값(실행 옵션 등)은 줄이지 않는다
+function ensureConnectAttemptTimeout() {
+  if (net.getDefaultAutoSelectFamilyAttemptTimeout() < MIN_CONNECT_ATTEMPT_MS) {
+    net.setDefaultAutoSelectFamilyAttemptTimeout(MIN_CONNECT_ATTEMPT_MS);
+  }
+}
+
+function formatCauseItem(e) {
+  const label = e.code ?? e.message;
+  if (!e.address) return label;
+  return e.port ? `${label} ${e.address}:${e.port}` : `${label} ${e.address}`;
+}
+
+// fetch는 "fetch failed"만 남기고 실제 이유(연결 시간 초과 등)는 cause에 둔다
+function describeCause(err) {
+  const cause = err?.cause;
+  if (!cause) return "";
+  const items = cause.errors?.length ? cause.errors : [cause];
+  return items.map(formatCauseItem).join(", ");
+}
 
 // 네트워크 지연으로 무한 대기하면 뒤이은 크론 작업까지 막힐 수 있어 타임아웃을 건다
 // (server/scripts/backup-db.js의 SSH 타임아웃과 동일한 이유).
@@ -26,6 +51,7 @@ async function ping(
   }
 
   const target = `${url.replace(/\/$/, "")}${suffix}`;
+  ensureConnectAttemptTimeout();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -43,8 +69,10 @@ async function ping(
     return { skipped: false, ok: true };
   } catch (err) {
     // ping 실패가 모니터링 스크립트 자체를 죽이면 안 된다 — 경고만 남기고 계속 진행.
-    console.warn(`[healthchecks] ping 실패(${envVarName}):`, err.message);
-    return { skipped: false, ok: false, error: err.message };
+    const cause = describeCause(err);
+    const error = cause ? `${err.message} (${cause})` : err.message;
+    console.warn(`[healthchecks] ping 실패(${envVarName}):`, error);
+    return { skipped: false, ok: false, error };
   } finally {
     clearTimeout(timer);
   }
