@@ -7,8 +7,10 @@
  * 점수는 주 분석과 같은 계산(aggregateViewing 기본값)을, 무활동은 결측 알림과 같은 판정을 쓴다.
  */
 const { fingerprint } = require("./fingerprint");
+const { buildPeriodReport } = require("./compute-h2-referrer-sensitivity");
 const {
   evaluateParticipantSilence,
+  collectParticipantActivity,
   DEFAULT_THRESHOLD_DAYS,
 } = require("./participant-silence-report");
 const { kstDateStr } = require("../pipeline/period-boundaries");
@@ -256,6 +258,76 @@ function buildCohortTable(people, { withdrawnFingerprints }) {
     }));
 }
 
+// 결측 알림과 같은 계산: 영상·세션 중 늦은 쪽(초 → ms), 활동이 없으면 null
+function lastActivityMsOf({ lastVideoTs, lastSessionTs }) {
+  const times = [lastVideoTs, lastSessionTs]
+    .filter((ts) => ts != null)
+    .map((ts) => Number(ts) * 1000);
+  return times.length > 0 ? Math.max(...times) : null;
+}
+
+function periodsByFingerprint(rows) {
+  const byFp = new Map();
+  for (const row of rows) {
+    if (!byFp.has(row.participant)) byFp.set(row.participant, []);
+    byFp.get(row.participant).push({
+      periodIndex: row.periodIndex,
+      periodStart: row.periodStart,
+      periodEnd: row.periodEnd,
+      isBaseline: row.isBaseline,
+      recordCount: row.recordCount,
+      validCount: row.validCount,
+      hasScore: row.hasScore,
+    });
+  }
+  return byFp;
+}
+
+/**
+ * DB에서 EXP·CON 참여자를 읽어 한 사람 단위로 만든다.
+ * 기간은 민감도 분석과 같은 틀로, 마지막 활동은 결측 알림과 같은 조회로 읽어 ID 지문으로 잇는다.
+ */
+function collectPeople(db, { now }) {
+  // 두 조회를 한 시점의 DB로 읽는다
+  return db.transaction(() => {
+    const activity = collectParticipantActivity(db).filter((r) =>
+      GROUPS.includes(r.groupCode),
+    );
+    const unreadable = activity.filter(
+      (r) => !Number.isFinite(Date.parse(r.installDate)),
+    ).length;
+    if (unreadable > 0) {
+      throw new Error(
+        `설치일을 읽을 수 없는 EXP·CON 참여자가 ${unreadable}명 있어 멈춥니다.`,
+      );
+    }
+    const fingerprints = activity.map((r) => fingerprint(r.anonymousId));
+    if (new Set(fingerprints).size !== fingerprints.length) {
+      throw new Error(
+        "ID 지문이 겹치는 참여자가 있어 기간을 이을 수 없어 멈춥니다.",
+      );
+    }
+
+    const { rows } = buildPeriodReport(
+      db,
+      { groups: GROUPS, now },
+      computePeriodStatus,
+    );
+    const periodsByFp = periodsByFingerprint(rows);
+    return mergeByParticipantCode(
+      activity.map((r, i) => ({
+        anonymousId: r.anonymousId,
+        // 코드 없는 행끼리 한 사람으로 합치지 않게 ID로 대신한다
+        participantCode: r.participantCode ?? `id:${r.anonymousId}`,
+        groupCode: r.groupCode,
+        installDate: r.installDate,
+        lastActivityMs: lastActivityMsOf(r),
+        periods: periodsByFp.get(fingerprints[i]) ?? [],
+      })),
+    );
+  })();
+}
+
 /** DB에 없는 철회 지문, 두 기기 등록 인원, 기기별 설치일이 다른 인원 */
 function collectWarnings(people, { withdrawnFingerprints }) {
   const known = new Set(people.flatMap((p) => p.idFingerprints));
@@ -278,4 +350,5 @@ module.exports = {
   summarizeGroups,
   buildCohortTable,
   collectWarnings,
+  collectPeople,
 };
