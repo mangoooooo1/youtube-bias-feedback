@@ -664,7 +664,7 @@ describe("buildCohortTable — 차수×구간별 점수 없음", () => {
 });
 
 describe("collectWarnings — 확인할 것", () => {
-  it("DB에 없는 철회 지문, 두 기기 등록 인원, 설치일이 어긋난 인원을 센다", () => {
+  it("실험군·대조군에 없는 철회 지문, 두 기기 등록 인원, 설치일이 어긋난 인원을 센다", () => {
     const people = [
       person({ ids: ["000000000a"] }),
       person({ ids: ["000000000b", "000000000c"], installDateMismatch: true }),
@@ -1053,9 +1053,13 @@ describe("formatReport — 화면 출력", () => {
     expect(text).toContain("차이: 점수 없음 -10.0%p · 적게 봄 0.0%p");
   });
 
-  it("확인할 것에 DB에 없는 철회 지문, 두 기기 등록, 설치일 어긋남을 낸다", () => {
+  it("확인할 것에 실험군·대조군에 없는 철회 지문(TEST 계정일 수 있음), 두 기기 등록, 설치일 어긋남을 낸다", () => {
     const text = formatReport(report());
-    expect(text).toContain("철회 목록에 있지만 DB에 없는 지문 1개: 9999999999");
+    expect(text).toContain(
+      "철회 목록에 있지만 실험군·대조군 참여자 중에 없는 지문 1개: 9999999999",
+    );
+    expect(text).toContain("TEST 계정일 수 있습니다");
+    expect(text).not.toContain("DB에 없는");
     expect(text).toContain("두 기기로 등록한 참여 코드 1개");
     expect(text).toContain("기기별 설치일이 다른 코드 1개");
   });
