@@ -242,6 +242,23 @@ describe("mergeByParticipantCode — 한 사람(참여 코드) 단위로 합친�
   const ID3 = "33333333-3333-4333-8333-333333333333";
   const FIRST_INSTALL = "2026-12-21T09:00:00+09:00";
   const SECOND_INSTALL = "2026-12-23T09:00:00+09:00";
+  // 먼저 설치한 기기의 1·2구간이 끝난 날
+  const AFTER_TWO = new Date(kstMidnight(FIRST_INSTALL, 2 * DAYS_PER_PERIOD));
+
+  let entrySeq = 0;
+  const entry = (watchedAt, { watchedSeconds = 120, categoryId = 10 } = {}) => {
+    entrySeq += 1;
+    return {
+      eventId: `m${entrySeq}`,
+      resumedFromEventId: null,
+      videoId: `v${entrySeq}`,
+      watchedAt,
+      watchedSeconds,
+      durationSeconds: 600,
+      categoryId,
+      wasBackgrounded: 0,
+    };
+  };
 
   const idRow = ({
     anonymousId,
@@ -249,36 +266,44 @@ describe("mergeByParticipantCode — 한 사람(참여 코드) 단위로 합친�
     groupCode = "EXP",
     installDate = FIRST_INSTALL,
     lastActivityMs = null,
-    periods = [],
+    entries = [],
   }) => ({
     anonymousId,
     participantCode,
     groupCode,
     installDate,
     lastActivityMs,
-    periods,
+    entries,
   });
 
-  it("두 기기로 등록한 코드는 한 사람이 되고, 기간은 번호로 맞춰 합친다", () => {
-    const people = mergeByParticipantCode([
-      idRow({
-        anonymousId: ID1,
-        participantCode: "VL-AAAA",
-        installDate: FIRST_INSTALL,
-        lastActivityMs: 1000,
-        periods: [
-          period(FIRST_INSTALL, 1, SHORT_ONLY),
-          period(FIRST_INSTALL, 2, NO_RECORDS),
-        ],
-      }),
-      idRow({
-        anonymousId: ID2,
-        participantCode: "VL-AAAA",
-        installDate: SECOND_INSTALL,
-        lastActivityMs: 2000,
-        periods: [period(SECOND_INSTALL, 1, SCORED)],
-      }),
-    ]);
+  it("두 기기로 등록한 코드는 한 사람이 되고, 두 기기의 기록을 합쳐 먼저 설치한 기기의 구간 날짜로 나눈다", () => {
+    const people = mergeByParticipantCode(
+      [
+        idRow({
+          anonymousId: ID1,
+          participantCode: "VL-AAAA",
+          installDate: FIRST_INSTALL,
+          lastActivityMs: 1000,
+          entries: [
+            entry(`${periodDay(FIRST_INSTALL, 1)}T10:00:00+09:00`, {
+              watchedSeconds: 5,
+            }),
+            entry(`${periodDay(FIRST_INSTALL, 2)}T10:00:00+09:00`, {
+              categoryId: null,
+            }),
+          ],
+        }),
+        idRow({
+          anonymousId: ID2,
+          participantCode: "VL-AAAA",
+          installDate: SECOND_INSTALL,
+          lastActivityMs: 2000,
+          // 두 번째 기기로는 1구간이지만 먼저 설치한 기기 날짜로는 2구간
+          entries: [entry(`${periodDay(FIRST_INSTALL, 2)}T11:00:00+09:00`)],
+        }),
+      ],
+      { now: AFTER_TWO },
+    );
 
     expect(people).toHaveLength(1);
     const [p] = people;
@@ -291,71 +316,97 @@ describe("mergeByParticipantCode — 한 사람(참여 코드) 단위로 합친�
     expect(p.lastActivityMs).toBe(2000);
     expect(p.installDateMismatch).toBe(true);
     expect(p.periods).toEqual([
-      {
-        ...period(FIRST_INSTALL, 1, {}),
-        recordCount: SHORT_ONLY.recordCount + SCORED.recordCount,
-        validCount: SCORED.validCount,
+      period(FIRST_INSTALL, 1, {
+        recordCount: 1,
+        validCount: 0,
+        hasScore: false,
+      }),
+      period(FIRST_INSTALL, 2, {
+        recordCount: 2,
+        validCount: 2,
         hasScore: true,
-      },
-      period(FIRST_INSTALL, 2, NO_RECORDS),
+      }),
     ]);
   });
 
   it("활동 기록이 없는 기기는 마지막 활동에 영향을 주지 않는다", () => {
-    const [p] = mergeByParticipantCode([
-      idRow({
-        anonymousId: ID1,
-        participantCode: "VL-AAAA",
-        lastActivityMs: null,
-      }),
-      idRow({
-        anonymousId: ID2,
-        participantCode: "VL-AAAA",
-        lastActivityMs: 5000,
-      }),
-    ]);
+    const [p] = mergeByParticipantCode(
+      [
+        idRow({
+          anonymousId: ID1,
+          participantCode: "VL-AAAA",
+          lastActivityMs: null,
+        }),
+        idRow({
+          anonymousId: ID2,
+          participantCode: "VL-AAAA",
+          lastActivityMs: 5000,
+        }),
+      ],
+      { now: AFTER_TWO },
+    );
     expect(p.lastActivityMs).toBe(5000);
 
-    const [none] = mergeByParticipantCode([
-      idRow({
-        anonymousId: ID3,
-        participantCode: "VL-BBBB",
-        lastActivityMs: null,
-      }),
-    ]);
+    const [none] = mergeByParticipantCode(
+      [
+        idRow({
+          anonymousId: ID3,
+          participantCode: "VL-BBBB",
+          lastActivityMs: null,
+        }),
+      ],
+      { now: AFTER_TWO },
+    );
     expect(none.lastActivityMs).toBeNull();
   });
 
   it("두 기기의 설치일이 KST로 같은 날이면 어긋남으로 보지 않는다", () => {
-    const [p] = mergeByParticipantCode([
-      idRow({
-        anonymousId: ID1,
-        participantCode: "VL-AAAA",
-        installDate: "2026-12-21T09:00:00+09:00",
-      }),
-      idRow({
-        anonymousId: ID2,
-        participantCode: "VL-AAAA",
-        installDate: "2026-12-21T21:00:00+09:00",
-      }),
-    ]);
+    const [p] = mergeByParticipantCode(
+      [
+        idRow({
+          anonymousId: ID1,
+          participantCode: "VL-AAAA",
+          installDate: "2026-12-21T09:00:00+09:00",
+        }),
+        idRow({
+          anonymousId: ID2,
+          participantCode: "VL-AAAA",
+          installDate: "2026-12-21T21:00:00+09:00",
+        }),
+      ],
+      { now: AFTER_TWO },
+    );
     expect(p.installDateMismatch).toBe(false);
   });
 
   it("코드가 다르면 다른 사람이고 집단은 그대로다", () => {
-    const people = mergeByParticipantCode([
-      idRow({ anonymousId: ID1, participantCode: "VL-AAAA", groupCode: "EXP" }),
-      idRow({ anonymousId: ID2, participantCode: "VL-BBBB", groupCode: "CON" }),
-    ]);
+    const people = mergeByParticipantCode(
+      [
+        idRow({
+          anonymousId: ID1,
+          participantCode: "VL-AAAA",
+          groupCode: "EXP",
+        }),
+        idRow({
+          anonymousId: ID2,
+          participantCode: "VL-BBBB",
+          groupCode: "CON",
+        }),
+      ],
+      { now: AFTER_TWO },
+    );
     expect(people.map((p) => p.groupCode).sort()).toEqual(["CON", "EXP"]);
     expect(people.every((p) => p.idFingerprints.length === 1)).toBe(true);
   });
 
   it("결과에 원래 ID와 참여 코드가 남지 않는다", () => {
-    const people = mergeByParticipantCode([
-      idRow({ anonymousId: ID1, participantCode: "VL-AAAA" }),
-      idRow({ anonymousId: ID2, participantCode: "VL-AAAA" }),
-    ]);
+    const people = mergeByParticipantCode(
+      [
+        idRow({ anonymousId: ID1, participantCode: "VL-AAAA" }),
+        idRow({ anonymousId: ID2, participantCode: "VL-AAAA" }),
+      ],
+      { now: AFTER_TWO },
+    );
     const text = JSON.stringify(people);
     expect(text).not.toContain(ID1);
     expect(text).not.toContain(ID2);
@@ -755,7 +806,7 @@ describe("collectPeople — DB에서 EXP·CON 참여자를 한 사람 단위로 
     expect(p.lastActivityMs).toBe(NOW.getTime() - HOUR);
   });
 
-  it("두 기기로 등록한 코드는 한 사람이 되고, 기간은 먼저 설치한 기기의 날짜로 번호를 맞춰 더한다", () => {
+  it("두 기기로 등록한 코드는 한 사람이 되고, 같은 구간 날짜의 두 기기 기록을 함께 센다", () => {
     const SECOND_INSTALL = kstMidnight(NOW, -2 * DAYS_PER_PERIOD + 1);
     addParticipant("anon-dup-1", "VL-DUP1", "EXP", IN_PROGRESS);
     addParticipant("anon-dup-2", "VL-DUP1", "EXP", SECOND_INSTALL);
@@ -770,10 +821,31 @@ describe("collectPeople — DB에서 EXP·CON 참여자를 한 사람 단위로 
       [fingerprint("anon-dup-1"), fingerprint("anon-dup-2")].sort(),
     );
     expect(p.installDateMismatch).toBe(true);
-    // 두 번째 기기는 2구간이 오늘 끝나 아직 1구간만 끝났다
+    // 두 기기의 기록이 모두 먼저 설치한 기기의 1구간 날짜에 있다
     expect(p.periods).toEqual([
       period(IN_PROGRESS, 1, { recordCount: 2, validCount: 2, hasScore: true }),
       period(IN_PROGRESS, 2, NO_RECORDS),
+    ]);
+  });
+
+  it("두 번째 기기로는 1구간인 기록도 먼저 설치한 기기 날짜로 2구간에 넣고, 두 번째 기기의 구간이 안 끝났어도 센다", () => {
+    // 먼저 설치한 기기보다 이틀 늦게 설치
+    const SECOND_INSTALL = kstMidnight(NOW, -2 * DAYS_PER_PERIOD + 2);
+    addParticipant("anon-dup-1", "VL-DUP1", "EXP", IN_PROGRESS);
+    addParticipant("anon-dup-2", "VL-DUP1", "EXP", SECOND_INSTALL);
+    addWatch("anon-dup-1", inPeriod(IN_PROGRESS, 1), { videoId: "v10" });
+    // 두 번째 기기 기준 1구간(끝남)
+    addWatch("anon-dup-2", inPeriod(IN_PROGRESS, 2), { videoId: "v20" });
+    // 두 번째 기기 기준 2구간(아직 안 끝남)의 어제
+    addWatch("anon-dup-2", inPeriod(IN_PROGRESS, 2, DAYS_PER_PERIOD - 1), {
+      videoId: "v10",
+    });
+
+    const [p] = collectPeople(db, { now: NOW });
+
+    expect(p.periods).toEqual([
+      period(IN_PROGRESS, 1, { recordCount: 1, validCount: 1, hasScore: true }),
+      period(IN_PROGRESS, 2, { recordCount: 2, validCount: 2, hasScore: true }),
     ]);
   });
 
@@ -812,7 +884,7 @@ describe("collectPeople — DB에서 EXP·CON 참여자를 한 사람 단위로 
     expect(error.message).not.toContain("VL-BAD1");
   });
 
-  it("두 ID의 지문이 겹치면 기간을 다른 사람에게 잇지 않도록 멈춘다", () => {
+  it("두 ID의 지문이 겹치면 철회 목록을 다른 사람에게 잇지 않도록 멈춘다", () => {
     // 지문(앞 10자)이 같은 두 ID를 미리 찾아 둔 값
     const A = "anon-collide-301869";
     const B = "anon-collide-921556";
