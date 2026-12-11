@@ -326,7 +326,7 @@ function collectPeople(db, { now }) {
   })();
 }
 
-/** DB에 없는 철회 지문, 두 기기 등록 인원, 기기별 설치일이 다른 인원 */
+/** 실험군·대조군 참여자 중에 없는 철회 지문(TEST·삭제됨·오타), 두 기기 등록 인원, 기기별 설치일이 다른 인원 */
 function collectWarnings(people, { withdrawnFingerprints }) {
   const known = new Set(people.flatMap((p) => p.idFingerprints));
   return {
@@ -409,7 +409,7 @@ function warningLines({
   const lines = [];
   if (unknownWithdrawn.length > 0) {
     lines.push(
-      `- 철회 목록에 있지만 DB에 없는 지문 ${unknownWithdrawn.length}개: ${unknownWithdrawn.join(", ")} (잘못 적었거나 이미 삭제된 참여자일 수 있습니다)`,
+      `- 철회 목록에 있지만 실험군·대조군 참여자 중에 없는 지문 ${unknownWithdrawn.length}개: ${unknownWithdrawn.join(", ")} (잘못 적었거나, 이미 삭제됐거나, TEST 계정일 수 있습니다)`,
     );
   }
   if (duplicateCodes > 0) {
