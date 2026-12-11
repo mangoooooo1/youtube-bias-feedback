@@ -17,7 +17,10 @@ const Database = require("better-sqlite3-multiple-ciphers");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const { fingerprint } = require("./fingerprint");
-const { buildPeriodReport } = require("./compute-h2-referrer-sensitivity");
+const {
+  completedPeriods,
+  loadEntries,
+} = require("./compute-h2-referrer-sensitivity");
 const {
   evaluateParticipantSilence,
   collectParticipantActivity,
@@ -105,25 +108,21 @@ function periodLengthDays({ periodStart, periodEnd }) {
   );
 }
 
-// 기간 번호로 맞춰 더한다. 날짜는 먼저 설치한 기기의 것을 쓴다(rows는 설치일 순)
-function mergePeriods(rows) {
-  const byIndex = new Map();
-  for (const row of rows) {
-    for (const p of row.periods) {
-      const merged = byIndex.get(p.periodIndex);
-      if (!merged) {
-        byIndex.set(p.periodIndex, { ...p });
-        continue;
-      }
-      merged.recordCount += p.recordCount;
-      merged.validCount += p.validCount;
-      merged.hasScore = merged.hasScore || p.hasScore;
-    }
-  }
-  return [...byIndex.values()].sort((a, b) => a.periodIndex - b.periodIndex);
+// 끝난 구간마다 그 구간 날짜(KST)에 본 기록으로 점수 상태를 낸다
+function periodsOf(entries, installDate, now) {
+  return completedPeriods(installDate, now).map((period) => ({
+    ...period,
+    ...computePeriodStatus(
+      entries.filter((e) => {
+        const date = kstDateStr(new Date(e.watchedAt));
+        return date >= period.periodStart && date <= period.periodEnd;
+      }),
+    ),
+  }));
 }
 
-function mergePerson(rows) {
+// 두 기기 기록은 합쳐서 먼저 설치한 기기의 구간으로 나눈다
+function mergePerson(rows, now) {
   const sorted = [...rows].sort(
     (a, b) => Date.parse(a.installDate) - Date.parse(b.installDate),
   );
@@ -140,19 +139,23 @@ function mergePerson(rows) {
     cohort: cohortMonday(first.installDate),
     idFingerprints: sorted.map((r) => fingerprint(r.anonymousId)).sort(),
     lastActivityMs: activities.length > 0 ? Math.max(...activities) : null,
-    periods: mergePeriods(sorted),
+    periods: periodsOf(
+      sorted.flatMap((r) => r.entries),
+      first.installDate,
+      now,
+    ),
     installDateMismatch: installDays.size > 1,
   };
 }
 
 /** ID별 행을 참여 코드(한 사람) 단위로 합친다. 결과에는 원래 ID·코드를 남기지 않는다 */
-function mergeByParticipantCode(idRows) {
+function mergeByParticipantCode(idRows, { now }) {
   const byCode = new Map();
   for (const row of idRows) {
     if (!byCode.has(row.participantCode)) byCode.set(row.participantCode, []);
     byCode.get(row.participantCode).push(row);
   }
-  return [...byCode.values()].map(mergePerson);
+  return [...byCode.values()].map((rows) => mergePerson(rows, now));
 }
 
 function isWithdrawn(person, withdrawnFingerprints) {
@@ -281,29 +284,12 @@ function lastActivityMsOf({ lastVideoTs, lastSessionTs }) {
   return times.length > 0 ? Math.max(...times) : null;
 }
 
-function periodsByFingerprint(rows) {
-  const byFp = new Map();
-  for (const row of rows) {
-    if (!byFp.has(row.participant)) byFp.set(row.participant, []);
-    byFp.get(row.participant).push({
-      periodIndex: row.periodIndex,
-      periodStart: row.periodStart,
-      periodEnd: row.periodEnd,
-      isBaseline: row.isBaseline,
-      recordCount: row.recordCount,
-      validCount: row.validCount,
-      hasScore: row.hasScore,
-    });
-  }
-  return byFp;
-}
-
 /**
  * DB에서 EXP·CON 참여자를 읽어 한 사람 단위로 만든다.
- * 기간은 민감도 분석과 같은 틀로, 마지막 활동은 결측 알림과 같은 조회로 읽어 ID 지문으로 잇는다.
+ * 마지막 활동은 결측 알림과 같은 조회로, 영상 기록은 민감도 분석과 같은 조회로 읽는다.
  */
 function collectPeople(db, { now }) {
-  // 두 조회를 한 시점의 DB로 읽는다
+  // 활동과 영상 기록을 한 시점의 DB로 읽는다
   return db.transaction(() => {
     const activity = collectParticipantActivity(db).filter((r) =>
       GROUPS.includes(r.groupCode),
@@ -319,26 +305,21 @@ function collectPeople(db, { now }) {
     const fingerprints = activity.map((r) => fingerprint(r.anonymousId));
     if (new Set(fingerprints).size !== fingerprints.length) {
       throw new Error(
-        "ID 지문이 겹치는 참여자가 있어 기간을 이을 수 없어 멈춥니다.",
+        "ID 지문이 겹치는 참여자가 있어 철회 목록을 사람에게 정확히 이을 수 없어 멈춥니다.",
       );
     }
 
-    const { rows } = buildPeriodReport(
-      db,
-      { groups: GROUPS, now },
-      computePeriodStatus,
-    );
-    const periodsByFp = periodsByFingerprint(rows);
     return mergeByParticipantCode(
-      activity.map((r, i) => ({
+      activity.map((r) => ({
         anonymousId: r.anonymousId,
         // 코드 없는 행끼리 한 사람으로 합치지 않게 ID로 대신한다
         participantCode: r.participantCode ?? `id:${r.anonymousId}`,
         groupCode: r.groupCode,
         installDate: r.installDate,
         lastActivityMs: lastActivityMsOf(r),
-        periods: periodsByFp.get(fingerprints[i]) ?? [],
+        entries: loadEntries(db, r.anonymousId),
       })),
+      { now },
     );
   })();
 }
