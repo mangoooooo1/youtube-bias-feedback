@@ -480,16 +480,36 @@ function readToolVersion(repoRoot, toolPath = TOOL_PATH) {
 
 const seqOf = (id) => Number(id.slice(id.indexOf("-") + 1));
 
+/**
+ * String(수)는 1e-6 미만·1e21 이상을 1e-7처럼 써서 parseResultCsv가 다시 읽지 못한다.
+ * 자릿수는 그대로 두고 소수점만 옮겨 같은 값으로 읽히게 한다.
+ */
+function toPlainNumber(value) {
+  const text = String(value);
+  const match = /^(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+  if (!match) return text;
+  const [, lead, rest = "", exponent] = match;
+  const digits = lead + rest;
+  const point = 1 + Number(exponent);
+  return point <= 0
+    ? `0.${"0".repeat(-point)}${digits}`
+    : digits.padEnd(point, "0");
+}
+
 /** 번호 순으로 쓴다. 줄 순서는 order 열에 남는다 */
 function toResultCsv(assignments) {
   const rows = [...assignments].sort(
     (a, b) =>
       a.wave - b.wave || seqOf(a.id) - seqOf(b.id) || (a.id < b.id ? -1 : 1),
   );
+  const cell = (value) =>
+    typeof value === "number" ? toPlainNumber(value) : value;
   return (
     [
       RESULT_HEADER.join(","),
-      ...rows.map((row) => RESULT_HEADER.map((key) => row[key]).join(",")),
+      ...rows.map((row) =>
+        RESULT_HEADER.map((key) => cell(row[key])).join(","),
+      ),
     ].join("\n") + "\n"
   );
 }
@@ -539,7 +559,7 @@ const fileEntry = (filePath, bytes, rows) => ({
 
 /**
  * 인자를 확인하고 한 차수를 배정해 result.csv와 record.json을 쓴다.
- * 두 파일을 다 쓰거나, 문제가 있으면 아무것도 남기지 않는다.
+ * 문제가 있으면 아무것도 쓰지 않고, 쓰는 도중 실패하면 이번 실행이 만든 파일(덜 쓴 파일 포함)을 지운다.
  * @param {string[]} argv
  * @param {object} [deps] - 테스트에서 저장소 위치·git 확인·시각·파일 쓰기를 바꿔 넣는다
  */
@@ -636,14 +656,24 @@ function run(argv, deps = {}) {
     },
   });
 
-  writeFile(resultPath, resultText, { flag: "wx" });
+  // wx로 연 파일만 이번 실행이 만든 것이다. 이미 있던 파일은 EEXIST로 열지 못해 목록에 없다
+  const created = [];
   try {
-    writeFile(recordPath, `${JSON.stringify(record, null, 2)}\n`, {
-      flag: "wx",
-    });
+    for (const [filePath, text] of [
+      [resultPath, resultText],
+      [recordPath, `${JSON.stringify(record, null, 2)}\n`],
+    ]) {
+      const fd = fs.openSync(filePath, "wx");
+      created.push(filePath);
+      try {
+        writeFile(fd, text);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
   } catch (err) {
-    // 기록 없는 결과가 남으면 덮어쓰기 금지 때문에 다시 돌릴 수도 없다
-    fs.rmSync(resultPath, { force: true });
+    // 덜 쓴 파일이나 기록 없는 결과가 남으면 덮어쓰기 금지 때문에 다시 돌릴 수도 없다
+    for (const filePath of created) fs.rmSync(filePath, { force: true });
     throw err;
   }
   return { resultPath, recordPath, record };
