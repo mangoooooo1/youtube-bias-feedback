@@ -255,6 +255,8 @@ function buildCohortTable(people, { withdrawnFingerprints }) {
   for (const person of people) {
     if (!GROUPS.includes(person.groupCode)) continue;
     if (isWithdrawn(person, withdrawnFingerprints)) continue;
+    // 끝난 구간이 없으면 차수 칸을 만들지 않는다
+    if (person.periods.length === 0) continue;
     if (!cohorts.has(person.cohort)) cohorts.set(person.cohort, new Map());
     const rows = cohorts.get(person.cohort);
     for (const period of person.periods) {
@@ -480,15 +482,24 @@ function parseArgs(argv) {
   return { withdrawnPath };
 }
 
+// 경로 자리에 참여 코드를 잘못 넣었을 수 있어 넘긴 값은 문구에 넣지 않는다
 function readWithdrawnList(withdrawnPath) {
   if (!fs.existsSync(withdrawnPath)) {
     throw new Error(
-      `철회 목록 파일이 없습니다: ${withdrawnPath} — 철회자가 없으면 빈 파일을 만들어 넘기세요(touch).`,
+      "철회 목록 파일이 없습니다. --withdrawn 뒤의 경로를 확인하세요. 철회자가 없으면 빈 파일을 만들어 넘기세요(touch).",
     );
   }
-  const { fingerprints, invalidLineNumbers } = parseWithdrawnList(
-    fs.readFileSync(withdrawnPath, "utf8"),
-  );
+  let text;
+  try {
+    text = fs.readFileSync(withdrawnPath, "utf8");
+  } catch (err) {
+    // Node 오류 문구에는 경로가 들어 있어 종류만 낸다(화면에는 message만 나간다)
+    throw new Error(
+      `철회 목록 파일을 읽을 수 없습니다(${err.code ?? "원인 모름"}). 파일인지, 읽기 권한이 있는지 확인하세요.`,
+      { cause: err },
+    );
+  }
+  const { fingerprints, invalidLineNumbers } = parseWithdrawnList(text);
   if (invalidLineNumbers.length > 0) {
     throw new Error(
       `철회 목록 파일의 ${invalidLineNumbers.join(", ")}번째 줄이 ID 지문(10자리, 0-9·a-f) 형식이 아닙니다. ` +
