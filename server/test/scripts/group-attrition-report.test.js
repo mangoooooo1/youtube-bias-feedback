@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import Database from "better-sqlite3-multiple-ciphers";
 import {
   cohortMonday,
   parseWithdrawnList,
@@ -8,6 +9,7 @@ import {
   summarizeGroups,
   buildCohortTable,
   collectWarnings,
+  collectPeople,
 } from "../../scripts/group-attrition-report.js";
 import { aggregateViewing } from "../../pipeline/viewing-aggregate.js";
 import { fingerprint } from "../../scripts/fingerprint.js";
@@ -24,7 +26,8 @@ import {
   periodDay,
 } from "../study-schedule-fixtures.js";
 
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 // 월요일 09:00 KST
 const NOW = new Date("2027-01-11T00:00:00.000Z");
 // 화면의 "시청이 적은 구간" 기준(유효 영상 수)
@@ -603,5 +606,208 @@ describe("collectWarnings — 확인할 것", () => {
       duplicateCodes: 2,
       installDateMismatchCodes: 1,
     });
+  });
+});
+
+describe("collectPeople — DB에서 EXP·CON 참여자를 한 사람 단위로 읽는다", () => {
+  let db;
+  let eventSeq = 0;
+
+  beforeEach(() => {
+    db = new Database(":memory:");
+    db.exec(`
+      CREATE TABLE participants (
+        anonymousId TEXT NOT NULL UNIQUE, participantCode TEXT,
+        group_code TEXT NOT NULL, installDate TEXT NOT NULL
+      );
+      CREATE TABLE video_events (
+        anonymousId TEXT NOT NULL, eventId TEXT, resumedFromEventId TEXT,
+        videoId TEXT, watchedAt TEXT NOT NULL, watchedSeconds REAL,
+        wasBackgrounded INTEGER, referrerType TEXT, relatedTrigger TEXT
+      );
+      CREATE TABLE sessions (anonymousId TEXT NOT NULL, createdAt TEXT NOT NULL);
+      CREATE TABLE video_metadata (
+        videoId TEXT PRIMARY KEY, categoryId TEXT, durationSeconds INTEGER
+      );
+      INSERT INTO video_metadata VALUES ('v10', '10', 600), ('v20', '20', 600);
+    `);
+  });
+  afterEach(() => db.close());
+
+  const addParticipant = (
+    anonymousId,
+    participantCode,
+    groupCode,
+    installDate = IN_PROGRESS,
+  ) =>
+    db
+      .prepare("INSERT INTO participants VALUES (?,?,?,?)")
+      .run(anonymousId, participantCode, groupCode, installDate);
+
+  const addWatch = (
+    anonymousId,
+    watchedAt,
+    { videoId = "v10", watchedSeconds = 120 } = {},
+  ) => {
+    eventSeq += 1;
+    db.prepare(
+      `INSERT INTO video_events
+         (anonymousId, eventId, videoId, watchedAt, watchedSeconds, wasBackgrounded)
+       VALUES (?,?,?,?,?,0)`,
+    ).run(anonymousId, `e${eventSeq}`, videoId, watchedAt, watchedSeconds);
+  };
+
+  // installDate 기준 p구간 첫날 10:00 KST
+  const inPeriod = (installDate, p) =>
+    `${periodDay(installDate, p)}T10:00:00+09:00`;
+  // sessions.createdAt 기본값(datetime('now'))과 같은 형식
+  const sqliteTime = (ms) =>
+    new Date(ms).toISOString().replace("T", " ").slice(0, 19);
+  const findById = (people, anonymousId) =>
+    people.find((p) => p.idFingerprints.includes(fingerprint(anonymousId)));
+  const errorOf = (fn) => {
+    try {
+      fn();
+    } catch (err) {
+      return err;
+    }
+    throw new Error("멈추지 않았습니다");
+  };
+
+  it("끝난 기간마다 기록 수·유효 영상 수·점수 유무를 붙이고, 아직 안 끝난 구간의 영상은 넣지 않는다", () => {
+    addParticipant("anon-exp", "VL-EXP1", "EXP");
+    addWatch("anon-exp", inPeriod(IN_PROGRESS, 1), { videoId: "v10" });
+    addWatch("anon-exp", inPeriod(IN_PROGRESS, 1), { videoId: "v20" });
+    addWatch("anon-exp", inPeriod(IN_PROGRESS, 2), { watchedSeconds: 5 });
+    // 오늘 시작한 3구간
+    addWatch("anon-exp", new Date(NOW.getTime() - HOUR).toISOString());
+
+    expect(collectPeople(db, { now: NOW })).toEqual([
+      {
+        groupCode: "EXP",
+        installDate: IN_PROGRESS,
+        cohort: cohortMonday(IN_PROGRESS),
+        idFingerprints: [fingerprint("anon-exp")],
+        lastActivityMs: NOW.getTime() - HOUR,
+        periods: [
+          period(IN_PROGRESS, 1, {
+            recordCount: 2,
+            validCount: 2,
+            hasScore: true,
+          }),
+          period(IN_PROGRESS, 2, {
+            recordCount: 1,
+            validCount: 0,
+            hasScore: false,
+          }),
+        ],
+        installDateMismatch: false,
+      },
+    ]);
+  });
+
+  it("TEST 집단은 빼고, 기록이 없거나 끝난 기간이 없는 사람도 넣는다", () => {
+    addParticipant("anon-con", "VL-CON1", "CON");
+    addParticipant("anon-new", "VL-NEW1", "EXP", kstMidnight(NOW, 0));
+    addParticipant("anon-test1", "VL-TST1", "TEST-EXP");
+    addParticipant("anon-test2", "VL-TST2", "TEST-CON");
+    addWatch("anon-test1", inPeriod(IN_PROGRESS, 1));
+
+    const people = collectPeople(db, { now: NOW });
+
+    expect(people).toHaveLength(2);
+    const con = findById(people, "anon-con");
+    expect(con.groupCode).toBe("CON");
+    expect(con.lastActivityMs).toBeNull();
+    expect(con.periods).toEqual([
+      period(IN_PROGRESS, 1, NO_RECORDS),
+      period(IN_PROGRESS, 2, NO_RECORDS),
+    ]);
+    expect(findById(people, "anon-new").periods).toEqual([]);
+    expect(findById(people, "anon-test1")).toBeUndefined();
+    expect(findById(people, "anon-test2")).toBeUndefined();
+  });
+
+  it("마지막 활동은 영상과 세션 중 늦은 쪽이고, 세션의 SQLite 시각 형식도 읽는다", () => {
+    addParticipant("anon-exp", "VL-EXP1", "EXP");
+    addWatch("anon-exp", new Date(NOW.getTime() - 2 * HOUR).toISOString());
+    db.prepare("INSERT INTO sessions VALUES (?, ?)").run(
+      "anon-exp",
+      sqliteTime(NOW.getTime() - HOUR),
+    );
+
+    const [p] = collectPeople(db, { now: NOW });
+    expect(p.lastActivityMs).toBe(NOW.getTime() - HOUR);
+  });
+
+  it("두 기기로 등록한 코드는 한 사람이 되고, 기간은 먼저 설치한 기기의 날짜로 번호를 맞춰 더한다", () => {
+    const SECOND_INSTALL = kstMidnight(NOW, -2 * DAYS_PER_PERIOD + 1);
+    addParticipant("anon-dup-1", "VL-DUP1", "EXP", IN_PROGRESS);
+    addParticipant("anon-dup-2", "VL-DUP1", "EXP", SECOND_INSTALL);
+    addWatch("anon-dup-1", inPeriod(IN_PROGRESS, 1), { videoId: "v10" });
+    addWatch("anon-dup-2", inPeriod(SECOND_INSTALL, 1), { videoId: "v20" });
+
+    const people = collectPeople(db, { now: NOW });
+
+    expect(people).toHaveLength(1);
+    const [p] = people;
+    expect(p.idFingerprints).toEqual(
+      [fingerprint("anon-dup-1"), fingerprint("anon-dup-2")].sort(),
+    );
+    expect(p.installDateMismatch).toBe(true);
+    // 두 번째 기기는 2구간이 오늘 끝나 아직 1구간만 끝났다
+    expect(p.periods).toEqual([
+      period(IN_PROGRESS, 1, { recordCount: 2, validCount: 2, hasScore: true }),
+      period(IN_PROGRESS, 2, NO_RECORDS),
+    ]);
+  });
+
+  it("참여 코드가 없는 행끼리는 합치지 않고 한 사람씩 센다", () => {
+    addParticipant("anon-old-1", null, "CON");
+    addParticipant("anon-old-2", null, "CON");
+
+    const people = collectPeople(db, { now: NOW });
+
+    expect(people).toHaveLength(2);
+    expect(people.every((p) => p.idFingerprints.length === 1)).toBe(true);
+    expect(JSON.stringify(people)).not.toContain("anon-old");
+  });
+
+  it("결과에 원래 ID와 참여 코드가 남지 않는다", () => {
+    addParticipant("anon-exp", "VL-EXP1", "EXP");
+    addParticipant("anon-con", "VL-CON1", "CON");
+    addWatch("anon-exp", inPeriod(IN_PROGRESS, 1));
+
+    const text = JSON.stringify(collectPeople(db, { now: NOW }));
+
+    for (const raw of ["anon-exp", "anon-con", "VL-EXP1", "VL-CON1"]) {
+      expect(text).not.toContain(raw);
+    }
+  });
+
+  it("EXP·CON 참여자의 설치일을 읽을 수 없으면 인원수만 알리고 멈춘다", () => {
+    addParticipant("anon-test-bad", "VL-TST1", "TEST-EXP", "not-a-date");
+    expect(collectPeople(db, { now: NOW })).toEqual([]);
+
+    addParticipant("anon-bad", "VL-BAD1", "EXP", "not-a-date");
+    const error = errorOf(() => collectPeople(db, { now: NOW }));
+
+    expect(error.message).toMatch(/설치일을 읽을 수 없는.*1명/);
+    expect(error.message).not.toContain("anon-bad");
+    expect(error.message).not.toContain("VL-BAD1");
+  });
+
+  it("두 ID의 지문이 겹치면 기간을 다른 사람에게 잇지 않도록 멈춘다", () => {
+    // 지문(앞 10자)이 같은 두 ID를 미리 찾아 둔 값
+    const A = "anon-collide-301869";
+    const B = "anon-collide-921556";
+    expect(fingerprint(A)).toBe(fingerprint(B));
+    addParticipant(A, "VL-COL1", "EXP");
+    addParticipant(B, "VL-COL2", "CON");
+
+    const error = errorOf(() => collectPeople(db, { now: NOW }));
+
+    expect(error.message).toContain("지문이 겹치는");
+    expect(error.message).not.toContain("anon-collide");
   });
 });
