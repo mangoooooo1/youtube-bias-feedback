@@ -196,6 +196,50 @@ describe("assignWave — 재현성", () => {
     });
   });
 
+  it("고정 예제 2차수(시드 1002)는 해시 순서 대신 층 번호별 누적 차이가 가장 작은 층 순서를 쓰고, 따로 계산한 배정과 같다", () => {
+    const wave1 = assignWave({ wave: 1, seed: "1001", participants: FIXED });
+
+    const result = assignWave({
+      wave: 2,
+      seed: "1002",
+      participants: [
+        person("2-01", 30, 18),
+        person("2-02", 20, 10),
+        person("2-03", 29, 11),
+        person("2-04", 23, 6),
+        person("2-05", 31, 3),
+        person("2-06", 29, 5),
+      ],
+      previous: wave1.assignments,
+    });
+
+    // 해시 순서대로면 3층 1/3, 4층 2/0으로 벌어진다
+    expect([1, 2, 3, 4].sort(byHashOf((s) => `1002:stratum${s}`))).toEqual([
+      2, 3, 4, 1,
+    ]);
+    expect(result.strataOrder).toEqual([2, 4, 3, 1]);
+    expect(result.start).toEqual({
+      group: "CON",
+      reason: "앞 차수까지 누적 인원이 같아 시드로 정함",
+    });
+    expect(
+      result.assignments.map((a) => [a.id, a.stratum, a.order, a.group]),
+    ).toEqual([
+      ["2-03", 2, 1, "CON"],
+      ["2-02", 2, 2, "EXP"],
+      ["2-01", 4, 3, "CON"],
+      ["2-05", 3, 4, "EXP"],
+      ["2-04", 1, 5, "CON"],
+      ["2-06", 1, 6, "EXP"],
+    ]);
+    expect(result.counts.strataCumulative).toEqual({
+      1: { EXP: 2, CON: 1 },
+      2: { EXP: 2, CON: 3 },
+      3: { EXP: 2, CON: 2 },
+      4: { EXP: 1, CON: 1 },
+    });
+  });
+
   it("같은 입력·시드면 결과가 같고, 입력 줄 순서를 바꿔도 같다", () => {
     const participants = makeWave(1, 27, makeRandom(42));
     const shuffled = [...participants].reverse();
@@ -209,7 +253,7 @@ describe("assignWave — 재현성", () => {
     ).toEqual(first);
   });
 
-  it("층 순서는 SHA-256(시드:stratumN), 층 안 순서는 SHA-256(시드:번호)이 작은 순이다", () => {
+  it("1차수(앞 차수 없음)는 층 순서가 SHA-256(시드:stratumN), 층 안 순서는 SHA-256(시드:번호)이 작은 순이다", () => {
     const participants = makeWave(1, 30, makeRandom(7));
     const seed = "2024";
 
@@ -296,6 +340,140 @@ describe("assignWave — 균형", () => {
         expect(diff(result.counts.cumulative)).toBeLessThanOrEqual(1);
       }
     }
+  });
+
+  const byLabel = (rows) =>
+    Object.fromEntries(
+      [1, 2, 3, 4].map((s) => {
+        const inStratum = rows.filter((r) => r.stratum === s);
+        return [
+          s,
+          {
+            EXP: inStratum.filter((r) => r.group === "EXP").length,
+            CON: inStratum.filter((r) => r.group === "CON").length,
+          },
+        ];
+      }),
+    );
+
+  it("층마다 한 명씩인 두 차수를 같은 시드로 돌려도 층 번호별 누적이 한쪽으로 쌓이지 않는다", () => {
+    const people = (wave) =>
+      [
+        [20, 1],
+        [20, 10],
+        [40, 1],
+        [40, 10],
+      ].map(([age, hours], i) => person(`${wave}-0${i + 1}`, age, hours));
+    const wave1 = assignWave({
+      wave: 1,
+      seed: "1001",
+      participants: people(1),
+    });
+
+    const wave2 = assignWave({
+      wave: 2,
+      seed: "1001",
+      participants: people(2),
+      previous: wave1.assignments,
+    });
+
+    const balanced = { EXP: 1, CON: 1 };
+    const expected = { 1: balanced, 2: balanced, 3: balanced, 4: balanced };
+    expect(byLabel([...wave1.assignments, ...wave2.assignments])).toEqual(
+      expected,
+    );
+    expect(wave2.counts.strataCumulative).toEqual(expected);
+    expect(wave2.counts.wave).toEqual({ EXP: 2, CON: 2 });
+    expect(wave2.counts.cumulative).toEqual({ EXP: 4, CON: 4 });
+  });
+
+  it("층 순서 24가지 중 층 번호별 누적 |EXP−CON|의 최댓값, 같으면 합이 가장 작은 첫 순서(해시 순서 기준 사전순)를 쓰고, 기존 균형도 지킨다", () => {
+    const permutations = (items) =>
+      items.length <= 1
+        ? [items]
+        : items.flatMap((x, i) =>
+            permutations([...items.slice(0, i), ...items.slice(i + 1)]).map(
+              (rest) => [x, ...rest],
+            ),
+          );
+    // 한 줄로 이어 번갈아 넣으면 홀수 인원 층만 한 명이 남고, 다음 층의 시작 집단이 바뀐다
+    const scoreOf = (order, sizes, gapsBefore, start) => {
+      const gaps = { ...gapsBefore };
+      let next = start;
+      for (const s of order) {
+        if (sizes[s] % 2 === 1) {
+          gaps[s] += next === "EXP" ? 1 : -1;
+          next = next === "EXP" ? "CON" : "EXP";
+        }
+      }
+      const abs = Object.values(gaps).map(Math.abs);
+      return [Math.max(...abs), abs.reduce((a, b) => a + b, 0)];
+    };
+    const failures = [];
+    let reordered = 0;
+    for (let seed = 1; seed <= 50; seed += 1) {
+      const random = makeRandom(seed * 15485863);
+      const previous = [];
+      for (let wave = 1; wave <= 3; wave += 1) {
+        const seedText = `${seed}${wave}`;
+        const result = assignWave({
+          wave,
+          seed: seedText,
+          participants: makeWave(wave, 5 + Math.floor(random() * 31), random),
+          previous: [...previous],
+        });
+
+        const hashOrder = [1, 2, 3, 4].sort(
+          byHashOf((s) => `${seedText}:stratum${s}`),
+        );
+        const sizes = Object.fromEntries(
+          [1, 2, 3, 4].map((s) => [
+            s,
+            result.assignments.filter((a) => a.stratum === s).length,
+          ]),
+        );
+        const gapsBefore = Object.fromEntries(
+          Object.entries(byLabel(previous)).map(([s, c]) => [s, c.EXP - c.CON]),
+        );
+        let expected = null;
+        let best = null;
+        for (const order of permutations(hashOrder)) {
+          const score = scoreOf(order, sizes, gapsBefore, result.start.group);
+          if (
+            best === null ||
+            score[0] < best[0] ||
+            (score[0] === best[0] && score[1] < best[1])
+          ) {
+            best = score;
+            expected = order;
+          }
+        }
+        if (JSON.stringify(expected) !== JSON.stringify(hashOrder)) {
+          reordered += 1;
+        }
+        previous.push(...result.assignments);
+
+        const alternates = result.assignments.every(
+          (a, i) =>
+            a.order === i + 1 &&
+            (i === 0 || a.group !== result.assignments[i - 1].group),
+        );
+        if (
+          JSON.stringify(result.strataOrder) !== JSON.stringify(expected) ||
+          !alternates ||
+          Object.values(result.counts.strata).some((c) => diff(c) > 1) ||
+          diff(result.counts.wave) > 1 ||
+          diff(result.counts.cumulative) > 1 ||
+          JSON.stringify(result.counts.strataCumulative) !==
+            JSON.stringify(byLabel(previous))
+        ) {
+          failures.push(`시드 ${seed}, ${wave}차수`);
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+    // 해시 순서를 바꾸는 경우가 실제로 시험되었는지
+    expect(reordered).toBeGreaterThan(0);
   });
 
   it("빈 층이 있거나 한 명뿐이어도 배정한다", () => {
@@ -1097,6 +1275,7 @@ describe("formatSummary", () => {
         "1차수 배정 완료(시드 1001, 시작 EXP: 1차수라 시드로 정함)",
         "구간 경계: 나이 23.5 이하, 시간 7 이하가 낮은 구간",
         "층별 인원(EXP/CON): 1층 1/0, 2층 1/2, 3층 1/2, 4층 1/0",
+        "층 번호별 누적(EXP/CON): 1층 1/0, 2층 1/2, 3층 1/2, 4층 1/0",
         "인원: 이번 차수 EXP 4, CON 4 / 누적 EXP 4, CON 4",
         "SMD(EXP−CON): 이번 차수 나이 -0.201, 시간 0.074 / 누적 나이 -0.201, 시간 0.074",
         "저장: C:/w1/result.csv",
