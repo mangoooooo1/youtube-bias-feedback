@@ -16,6 +16,7 @@
 //   node server/scripts/assign-groups.js --wave 2 --seed 1002 --in <input.csv> \
 //     --prev <1차수 result.csv> --out <폴더>      (3차수는 --prev를 1·2차수 결과마다 한 번씩)
 // 출력 폴더에 result.csv와 record.json을 만든다. 이미 있으면 덮어쓰지 않고 멈춘다.
+// --prev의 result.csv는 같은 폴더 record.json에 기록된 결과 해시와 같아야 한다.
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -363,6 +364,7 @@ const USAGE = [
   "  node server/scripts/assign-groups.js --wave 1 --seed 1001 --in <input.csv> --out <폴더>",
   "  node server/scripts/assign-groups.js --wave 2 --seed 1002 --in <input.csv> --prev <1차수 result.csv> --out <폴더>",
   "  3차수는 --prev를 1·2차수 결과마다 한 번씩 쓴다.",
+  "  --prev의 result.csv는 같은 폴더의 record.json과 함께 원본 그대로 둔다.",
 ].join("\n");
 
 // record.json에 남기는 계산 방식. 이 설명만으로 다른 언어에서도 같은 결과를 만들 수 있어야 한다
@@ -639,6 +641,29 @@ const fileEntry = (filePath, bytes, rows) => ({
 });
 
 /**
+ * 앞 차수 result.csv가 같은 폴더 record.json에 기록된 결과 그대로인지 해시로 확인한다.
+ * 집단 칸 수정이나 줄째 잘림처럼 칸 검사로 못 잡는 변경도 막는다. 문제가 없으면 null.
+ */
+function checkPrevRecord(prevPath, bytes) {
+  const recordPath = path.join(path.dirname(prevPath), RECORD_FILE);
+  if (!isFile(recordPath)) return `${RECORD_FILE}이 없습니다: ${recordPath}`;
+  let expected;
+  try {
+    expected = JSON.parse(fs.readFileSync(recordPath, "utf8")).files.result
+      .sha256;
+  } catch {
+    expected = undefined;
+  }
+  if (typeof expected !== "string") {
+    return `${RECORD_FILE}에서 결과 해시(files.result.sha256)를 읽지 못했습니다: ${recordPath}`;
+  }
+  if (expected !== sha256Hex(bytes)) {
+    return `${RECORD_FILE}에 기록된 결과와 다릅니다: ${prevPath}`;
+  }
+  return null;
+}
+
+/**
  * 인자를 확인하고 한 차수를 배정해 result.csv와 record.json을 쓴다.
  * 문제가 있으면 아무것도 쓰지 않고, 쓰는 도중 실패하면 이번 실행이 만든 파일(덜 쓴 파일 포함)을 지운다.
  * @param {string[]} argv
@@ -706,6 +731,15 @@ function run(argv, deps = {}) {
       rows: parseResultCsv(bytes.toString("utf8"), path.basename(p)),
     };
   });
+  // 칸 검사로 줄 번호를 먼저 알리고, 통과한 파일은 그 차수 기록과 대조한다
+  const recordProblems = prevFiles
+    .map((f) => checkPrevRecord(f.p, f.bytes))
+    .filter((problem) => problem !== null);
+  if (recordProblems.length > 0) {
+    throw new Error(
+      `앞 차수 결과가 그 차수 기록과 맞지 않아 배정하지 않았습니다.\n${recordProblems.join("\n")}\n앞 차수 폴더의 ${RESULT_FILE}를 같은 폴더의 ${RECORD_FILE}과 함께 원본 그대로 넣으세요.`,
+    );
+  }
   const result = assignWave({
     wave: args.wave,
     seed: args.seed,
