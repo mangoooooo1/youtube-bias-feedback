@@ -672,6 +672,31 @@ describe("toResultCsv · parseResultCsv", () => {
     ).toEqual(assignments);
   });
 
+  it("0.000001보다 작은 시간과 10의 21제곱 이상 나이도 지수 표기 없이 써서 다시 읽으면 같은 값이다", () => {
+    const participants = parseAssignInput(
+      [
+        "id,age,hours",
+        "1-01,23,0.0000001",
+        "1-02,30,0.00000015",
+        "1-03,25,0.000001",
+        "1-04,1000000000000000000000,0",
+        "1-05,40,12.5",
+      ].join("\n"),
+      1,
+    );
+    const { assignments } = assignWave({ wave: 1, seed: "1001", participants });
+
+    const text = toResultCsv(assignments);
+
+    expect(text).not.toMatch(/\de[+-]?\d/);
+    expect(text).toContain(",0.0000001,");
+    expect(text).toContain(",0.00000015,");
+    expect(text).toContain(",1000000000000000000000,");
+    expect(
+      parseResultCsv(text, "result.csv").sort((a, b) => a.order - b.order),
+    ).toEqual(assignments);
+  });
+
   it("헤더가 다르거나 비어 있으면 파일 이름과 함께 멈춘다", () => {
     expect(() => parseResultCsv("id,age,hours\n1-01,23,10", "w1.csv")).toThrow(
       "w1.csv: 1번째 줄이 wave,id,age,hours,stratum,order,group 헤더가 아니라",
@@ -1004,14 +1029,44 @@ describe("run — 쓰기 전에 멈추는 경우", () => {
     expect(listFiles(out)).toEqual([]);
   });
 
-  it("record.json 쓰기가 실패하면 먼저 쓴 result.csv도 지운다", () => {
-    const dir = newDir("write-fail");
+  // 호출 순서: 1번째 result.csv, 2번째 record.json
+  it.each([
+    [1, "result.csv"],
+    [2, "record.json"],
+  ])(
+    "%i번째 쓰기(%s)가 일부만 쓰고 실패하면 덜 쓴 파일과 먼저 쓴 파일을 모두 지운다",
+    (failAt) => {
+      const dir = newDir("write-fail");
+      const input = writeInput(dir, FIXED);
+      let calls = 0;
+      const writeFile = (target, data, options) => {
+        calls += 1;
+        if (calls === failAt) {
+          fs.writeFileSync(target, data.slice(0, 10));
+          throw Object.assign(new Error("EFBIG: file too large, write"), {
+            code: "EFBIG",
+          });
+        }
+        fs.writeFileSync(target, data, options);
+      };
+
+      expect(() =>
+        run(
+          args({ wave: 1, seed: "1001", input, out: dir }),
+          deps({ writeFile }),
+        ),
+      ).toThrow("EFBIG");
+      expect(calls).toBe(failAt);
+      expect(listFiles(dir)).toEqual(["input.csv"]);
+    },
+  );
+
+  it("확인 뒤 다른 곳에서 record.json이 생기면 그 파일은 남기고 이번에 만든 result.csv만 지운다", () => {
+    const dir = newDir("write-race");
     const input = writeInput(dir, FIXED);
-    const writeFile = (file, data, options) => {
-      if (path.basename(file) === "record.json") {
-        throw new Error("디스크 공간 부족");
-      }
-      fs.writeFileSync(file, data, options);
+    const writeFile = (target, data, options) => {
+      fs.writeFileSync(target, data, options);
+      fs.writeFileSync(path.join(dir, "record.json"), "keep");
     };
 
     expect(() =>
@@ -1019,8 +1074,9 @@ describe("run — 쓰기 전에 멈추는 경우", () => {
         args({ wave: 1, seed: "1001", input, out: dir }),
         deps({ writeFile }),
       ),
-    ).toThrow("디스크 공간 부족");
-    expect(listFiles(dir)).toEqual(["input.csv"]);
+    ).toThrow("EEXIST");
+    expect(listFiles(dir)).toEqual(["input.csv", "record.json"]);
+    expect(fs.readFileSync(path.join(dir, "record.json"), "utf8")).toBe("keep");
   });
 });
 
