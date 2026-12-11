@@ -644,6 +644,23 @@ describe("buildCohortTable — 차수×구간별 점수 없음", () => {
       counts({ denominator: 1, fewVideos: 1 }),
     );
   });
+
+  it("끝난 구간이 없는 사람만 있는 차수는 표에 넣지 않고, 모두 그렇다면 빈 표다", () => {
+    const table = buildCohortTable(
+      [
+        person({ installDate: MON_A, periods: [period(MON_A, 1, SCORED)] }),
+        person({ groupCode: "CON", installDate: MON_B, periods: [] }),
+      ],
+      { withdrawnFingerprints: new Set() },
+    );
+    expect(table.map((c) => c.cohort)).toEqual(["2026-12-21"]);
+
+    expect(
+      buildCohortTable([person({ installDate: MON_B, periods: [] })], {
+        withdrawnFingerprints: new Set(),
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe("collectWarnings — 확인할 것", () => {
@@ -1145,10 +1162,31 @@ describe("main — 명령줄 실행", () => {
     expect(console.log).not.toHaveBeenCalled();
   });
 
-  it("철회 목록 파일이 없으면 빈 파일을 만들라고 알리고 실패로 끝난다", () => {
-    expect(run(["--withdrawn", path.join(dir, "none.txt")])).toBeNull();
+  it("철회 목록 파일이 없으면 빈 파일을 만들라고 알리고, 넘긴 경로는 내지 않고 실패로 끝난다", () => {
+    // 경로 자리에 참여 코드를 잘못 넣은 경우
+    expect(run(["--withdrawn", "VL-ABCD"])).toBeNull();
     expect(process.exitCode).toBe(1);
     expect(errored()).toContain("빈 파일");
+    expect(errored()).not.toContain("VL-ABCD");
+    expect(console.log).not.toHaveBeenCalled();
+  });
+
+  it("철회 목록 파일을 읽지 못하면 오류 종류만 알리고 경로는 내지 않는다", () => {
+    const listPath = path.join(dir, "VL-WXYZ.txt");
+    fs.writeFileSync(listPath, "");
+    // 권한 거부는 Windows에서 만들기 어려워, 그 한 번의 읽기만 Node 오류 형식으로 흉내 낸다
+    vi.spyOn(fs, "readFileSync").mockImplementationOnce(() => {
+      throw Object.assign(
+        new Error(`EACCES: permission denied, open '${listPath}'`),
+        { code: "EACCES" },
+      );
+    });
+
+    expect(run(["--withdrawn", listPath])).toBeNull();
+    expect(process.exitCode).toBe(1);
+    expect(errored()).toContain("읽을 수 없습니다");
+    expect(errored()).toContain("EACCES");
+    expect(errored()).not.toContain("VL-WXYZ");
     expect(console.log).not.toHaveBeenCalled();
   });
 
