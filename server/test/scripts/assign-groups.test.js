@@ -900,6 +900,60 @@ describe("toResultCsv · parseResultCsv", () => {
       "w1.csv에 문제가 있어 배정하지 않았습니다: 3번째 줄(차수), 4번째 줄(번호 형식), 5번째 줄(나이, 층, 줄 순서, 집단), 6번째 줄(시간), 7번째 줄(칸 6개), 8번째 줄(빈 칸)",
     );
   });
+
+  // 층 번호는 다음 차수 층 순서를 고르는 데 쓰이므로, 그 차수 중앙값으로 다시 계산한 값과 같아야 한다
+  it("층 번호가 그 차수 나이·시간 중앙값으로 계산한 층과 다르면 줄 번호와 함께 멈추고, 원본은 통과한다", () => {
+    const { assignments } = assignWave({
+      wave: 1,
+      seed: "1001",
+      participants: [
+        person("1-01", 20, 1),
+        person("1-02", 20, 10),
+        person("1-03", 40, 1),
+        person("1-04", 40, 10),
+      ],
+    });
+    const text = toResultCsv(assignments);
+    const tampered = text.replace(/^1,1-01,20,1,1,/m, "1,1-01,20,1,2,");
+
+    expect(tampered).not.toBe(text);
+    expect(parseResultCsv(text, "result.csv")).toHaveLength(4);
+    expect(() => parseResultCsv(tampered, "result.csv")).toThrow(
+      "result.csv에 문제가 있어 배정하지 않았습니다: 2번째 줄(층이 나이·시간과 맞지 않음)",
+    );
+  });
+
+  it("두 차수가 한 파일에 있으면 차수마다 그 차수 중앙값으로 층을 확인한다", () => {
+    const wave1 = assignWave({
+      wave: 1,
+      seed: "1001",
+      participants: makeWave(1, 9, makeRandom(31)),
+    });
+    const wave2 = assignWave({
+      wave: 2,
+      seed: "1002",
+      participants: makeWave(2, 8, makeRandom(32)).map((p) => ({
+        ...p,
+        age: p.age + 20,
+      })),
+      previous: wave1.assignments,
+    });
+    const text = toResultCsv([...wave1.assignments, ...wave2.assignments]);
+    const lines = text.split("\n");
+    const index = lines.findIndex((l) => l.startsWith("2,2-05,"));
+    const cells = lines[index].split(",");
+    cells[4] = String((Number(cells[4]) % 4) + 1);
+    const tampered = [
+      ...lines.slice(0, index),
+      cells.join(","),
+      ...lines.slice(index + 1),
+    ].join("\n");
+
+    expect(parseResultCsv(text, "both.csv")).toHaveLength(17);
+    expect(() => parseResultCsv(tampered, "both.csv")).toThrow(
+      `both.csv에 문제가 있어 배정하지 않았습니다: ${index + 1}번째 줄(층이 나이·시간과 맞지 않음)`,
+    );
+  });
 });
 
 describe("isInsideRepo", () => {
