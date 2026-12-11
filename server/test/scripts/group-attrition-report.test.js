@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import Database from "better-sqlite3-multiple-ciphers";
 import {
   cohortMonday,
@@ -10,6 +13,9 @@ import {
   buildCohortTable,
   collectWarnings,
   collectPeople,
+  parseArgs,
+  formatReport,
+  main,
 } from "../../scripts/group-attrition-report.js";
 import { aggregateViewing } from "../../pipeline/viewing-aggregate.js";
 import { fingerprint } from "../../scripts/fingerprint.js";
@@ -609,57 +615,66 @@ describe("collectWarnings — 확인할 것", () => {
   });
 });
 
+function createTestSchema(db) {
+  db.exec(`
+    CREATE TABLE participants (
+      anonymousId TEXT NOT NULL UNIQUE, participantCode TEXT,
+      group_code TEXT NOT NULL, installDate TEXT NOT NULL
+    );
+    CREATE TABLE video_events (
+      anonymousId TEXT NOT NULL, eventId TEXT, resumedFromEventId TEXT,
+      videoId TEXT, watchedAt TEXT NOT NULL, watchedSeconds REAL,
+      wasBackgrounded INTEGER, referrerType TEXT, relatedTrigger TEXT
+    );
+    CREATE TABLE sessions (anonymousId TEXT NOT NULL, createdAt TEXT NOT NULL);
+    CREATE TABLE video_metadata (
+      videoId TEXT PRIMARY KEY, categoryId TEXT, durationSeconds INTEGER
+    );
+    INSERT INTO video_metadata VALUES ('v10', '10', 600), ('v20', '20', 600);
+  `);
+}
+
+const addParticipantTo = (
+  db,
+  anonymousId,
+  participantCode,
+  groupCode,
+  installDate = IN_PROGRESS,
+) =>
+  db
+    .prepare("INSERT INTO participants VALUES (?,?,?,?)")
+    .run(anonymousId, participantCode, groupCode, installDate);
+
+let eventSeq = 0;
+const addWatchTo = (
+  db,
+  anonymousId,
+  watchedAt,
+  { videoId = "v10", watchedSeconds = 120 } = {},
+) => {
+  eventSeq += 1;
+  db.prepare(
+    `INSERT INTO video_events
+       (anonymousId, eventId, videoId, watchedAt, watchedSeconds, wasBackgrounded)
+     VALUES (?,?,?,?,?,0)`,
+  ).run(anonymousId, `e${eventSeq}`, videoId, watchedAt, watchedSeconds);
+};
+
+// installDate 기준 p구간 offsetDays일째 10:00 KST
+const inPeriod = (installDate, p, offsetDays = 0) =>
+  `${periodDay(installDate, p, offsetDays)}T10:00:00+09:00`;
+
 describe("collectPeople — DB에서 EXP·CON 참여자를 한 사람 단위로 읽는다", () => {
   let db;
-  let eventSeq = 0;
 
   beforeEach(() => {
     db = new Database(":memory:");
-    db.exec(`
-      CREATE TABLE participants (
-        anonymousId TEXT NOT NULL UNIQUE, participantCode TEXT,
-        group_code TEXT NOT NULL, installDate TEXT NOT NULL
-      );
-      CREATE TABLE video_events (
-        anonymousId TEXT NOT NULL, eventId TEXT, resumedFromEventId TEXT,
-        videoId TEXT, watchedAt TEXT NOT NULL, watchedSeconds REAL,
-        wasBackgrounded INTEGER, referrerType TEXT, relatedTrigger TEXT
-      );
-      CREATE TABLE sessions (anonymousId TEXT NOT NULL, createdAt TEXT NOT NULL);
-      CREATE TABLE video_metadata (
-        videoId TEXT PRIMARY KEY, categoryId TEXT, durationSeconds INTEGER
-      );
-      INSERT INTO video_metadata VALUES ('v10', '10', 600), ('v20', '20', 600);
-    `);
+    createTestSchema(db);
   });
   afterEach(() => db.close());
 
-  const addParticipant = (
-    anonymousId,
-    participantCode,
-    groupCode,
-    installDate = IN_PROGRESS,
-  ) =>
-    db
-      .prepare("INSERT INTO participants VALUES (?,?,?,?)")
-      .run(anonymousId, participantCode, groupCode, installDate);
-
-  const addWatch = (
-    anonymousId,
-    watchedAt,
-    { videoId = "v10", watchedSeconds = 120 } = {},
-  ) => {
-    eventSeq += 1;
-    db.prepare(
-      `INSERT INTO video_events
-         (anonymousId, eventId, videoId, watchedAt, watchedSeconds, wasBackgrounded)
-       VALUES (?,?,?,?,?,0)`,
-    ).run(anonymousId, `e${eventSeq}`, videoId, watchedAt, watchedSeconds);
-  };
-
-  // installDate 기준 p구간 첫날 10:00 KST
-  const inPeriod = (installDate, p) =>
-    `${periodDay(installDate, p)}T10:00:00+09:00`;
+  const addParticipant = (...args) => addParticipantTo(db, ...args);
+  const addWatch = (...args) => addWatchTo(db, ...args);
   // sessions.createdAt 기본값(datetime('now'))과 같은 형식
   const sqliteTime = (ms) =>
     new Date(ms).toISOString().replace("T", " ").slice(0, 19);
@@ -809,5 +824,289 @@ describe("collectPeople — DB에서 EXP·CON 참여자를 한 사람 단위로 
 
     expect(error.message).toContain("지문이 겹치는");
     expect(error.message).not.toContain("anon-collide");
+  });
+});
+
+describe("parseArgs — 철회 목록 파일은 반드시 넘긴다", () => {
+  it("--withdrawn 뒤의 경로를 돌려준다", () => {
+    expect(parseArgs(["--withdrawn", "/home/ops/withdrawn.txt"])).toEqual({
+      withdrawnPath: "/home/ops/withdrawn.txt",
+    });
+  });
+
+  it("--withdrawn이 없거나 경로가 빠졌거나 모르는 인자가 있으면 멈춘다", () => {
+    expect(() => parseArgs([])).toThrow("--withdrawn");
+    expect(() => parseArgs(["--withdrawn"])).toThrow("--withdrawn");
+    expect(() => parseArgs(["--withdrawn", "--other"])).toThrow();
+    expect(() => parseArgs(["--withdrawn", "a.txt", "VL-ABCD"])).toThrow();
+  });
+
+  it("모르는 인자를 오류 문구에 그대로 내지 않는다(참여 코드를 잘못 넣었을 수 있다)", () => {
+    let message = "";
+    try {
+      parseArgs(["--withdrawn", "a.txt", "VL-ABCD"]);
+    } catch (err) {
+      message = err.message;
+    }
+    expect(message).not.toBe("");
+    expect(message).not.toContain("VL-ABCD");
+  });
+});
+
+describe("formatReport — 화면 출력", () => {
+  const group = (overrides) => ({
+    registered: 0,
+    withdrawn: 0,
+    ended: 0,
+    active: 0,
+    recent: counts(),
+    silent: { denominator: 0, count: 0 },
+    ...overrides,
+  });
+
+  const report = (overrides = {}) => ({
+    now: NOW,
+    totalDays: 42,
+    daysPerPeriod: 7,
+    thresholdDays: 5,
+    withdrawnListSize: 1,
+    summary: {
+      EXP: group({
+        registered: 20,
+        withdrawn: 1,
+        active: 19,
+        recent: counts({
+          denominator: 19,
+          noScore: 2,
+          noRecords: 1,
+          shortOnly: 1,
+          fewVideos: 3,
+        }),
+        silent: { denominator: 19, count: 2 },
+      }),
+      CON: group({
+        registered: 20,
+        active: 20,
+        recent: counts({ denominator: 20, noScore: 1, unconfirmed: 1 }),
+        silent: { denominator: 20, count: 1 },
+      }),
+    },
+    cohorts: [
+      {
+        cohort: "2027-01-04",
+        periods: [
+          {
+            periodIndex: 1,
+            isBaseline: 1,
+            groups: {
+              EXP: counts({ denominator: 19, noScore: 1, noRecords: 1 }),
+              CON: counts(),
+            },
+          },
+          {
+            periodIndex: 3,
+            isBaseline: 0,
+            groups: {
+              EXP: counts({ denominator: 10 }),
+              CON: counts({ denominator: 10, noScore: 1, noRecords: 1 }),
+            },
+          },
+        ],
+      },
+    ],
+    warnings: {
+      unknownWithdrawn: ["9999999999"],
+      duplicateCodes: 1,
+      installDateMismatchCodes: 1,
+    },
+    ...overrides,
+  });
+
+  it("머리말에 실행 시점(KST)과 기준 상수, 철회 목록 크기를 낸다", () => {
+    const text = formatReport(report());
+    expect(text).toContain("실행 시점 기준 2027-01-11 09:00 (KST)");
+    expect(text).toContain(
+      "연구 42일 · 구간 7일 · 무활동 기준 5일 · 철회 목록 지문 1개",
+    );
+    expect(text).toContain("늦게 도착하는 기록");
+  });
+
+  it("집단별 요약은 인원·비율·EXP−CON 차이(%p)로 낸다", () => {
+    const text = formatReport(report());
+    expect(text).toContain("차이 = EXP − CON");
+    expect(text).toContain("등록: EXP 20명 / CON 20명");
+    expect(text).toContain(
+      "철회: EXP 1/20명(5.0%) / CON 0/20명(0.0%) / 차이 +5.0%p",
+    );
+    expect(text).toContain("연구 끝남: EXP 0명 / CON 0명");
+    expect(text).toContain(
+      "5일 이상 무활동(연구 기간 중인 사람 중): EXP 2/19명(10.5%) / CON 1/20명(5.0%) / 차이 +5.5%p",
+    );
+    expect(text).toContain("최근 구간(지난 7일 안에 끝난 구간)");
+    expect(text).toContain(
+      "EXP 점수 없음 2/19명(10.5%) [기록 없음 1 · 짧게 본 영상만 1 · 카테고리·시간 미확인 0] · 적게 봄 3/19명(15.8%)",
+    );
+    expect(text).toContain(
+      "CON 점수 없음 1/20명(5.0%) [기록 없음 0 · 짧게 본 영상만 0 · 카테고리·시간 미확인 1] · 적게 봄 0/20명(0.0%)",
+    );
+    expect(text).toContain("차이: 점수 없음 +5.5%p · 적게 봄 +15.8%p");
+  });
+
+  it("차수×구간 표는 기준선 구간을 표시하고, 분모가 0이면 비율과 차이를 -로 낸다", () => {
+    const text = formatReport(report());
+    expect(text).toContain("2027-01-04 차수");
+    expect(text).toContain("1구간(기준선)");
+    expect(text).toContain(
+      "CON 점수 없음 0/0명(-) [기록 없음 0 · 짧게 본 영상만 0 · 카테고리·시간 미확인 0] · 적게 봄 0/0명(-)",
+    );
+    expect(text).toContain("차이: 점수 없음 - · 적게 봄 -");
+    expect(text).toContain("3구간\n");
+    expect(text).toContain("차이: 점수 없음 -10.0%p · 적게 봄 0.0%p");
+  });
+
+  it("확인할 것에 DB에 없는 철회 지문, 두 기기 등록, 설치일 어긋남을 낸다", () => {
+    const text = formatReport(report());
+    expect(text).toContain("철회 목록에 있지만 DB에 없는 지문 1개: 9999999999");
+    expect(text).toContain("두 기기로 등록한 참여 코드 1개");
+    expect(text).toContain("기기별 설치일이 다른 코드 1개");
+  });
+
+  it("확인할 것이 없으면 없음, 끝난 구간이 없으면 그렇게 낸다", () => {
+    const text = formatReport(
+      report({
+        cohorts: [],
+        warnings: {
+          unknownWithdrawn: [],
+          duplicateCodes: 0,
+          installDateMismatchCodes: 0,
+        },
+      }),
+    );
+    expect(text).toContain("끝난 구간이 아직 없습니다");
+    expect(text).toMatch(/■ 확인할 것\n- 없음/);
+  });
+
+  it("조용히 지운 사람은 무활동으로 보인다는 것과, 연락은 결측 알림 절차라는 것을 덧붙인다", () => {
+    const text = formatReport(report());
+    expect(text).toContain("조용히 지운 사람은 무활동으로 보입니다");
+    expect(text).toContain("참여자 연락은 결측 알림 절차");
+  });
+});
+
+describe("main — 명령줄 실행", () => {
+  const KEY = "test-key";
+  let dir;
+  let dbPath;
+  let withdrawnPath;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "group-attrition-"));
+    dbPath = path.join(dir, "test.db");
+    withdrawnPath = path.join(dir, "withdrawn.txt");
+
+    const db = new Database(dbPath);
+    db.pragma("cipher = 'sqlcipher'");
+    db.key(Buffer.from(KEY));
+    createTestSchema(db);
+    addParticipantTo(db, "anon-exp", "VL-EXP1", "EXP");
+    addParticipantTo(db, "anon-wd", "VL-WD01", "EXP");
+    addParticipantTo(db, "anon-con", "VL-CON1", "CON");
+    addWatchTo(db, "anon-exp", inPeriod(IN_PROGRESS, 1));
+    // 2구간 마지막 날(어제)
+    addWatchTo(db, "anon-exp", inPeriod(IN_PROGRESS, 2, DAYS_PER_PERIOD - 1));
+    db.close();
+    fs.writeFileSync(
+      withdrawnPath,
+      `# 철회 목록\n${fingerprint("anon-wd")}  # 20270105-01\n`,
+    );
+
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const env = () => ({ DB_ENCRYPTION_KEY: KEY, SOURCE_DB_PATH: dbPath });
+  const run = (argv = ["--withdrawn", withdrawnPath], e = env()) =>
+    main({ argv, env: e, now: NOW });
+  const logged = () => console.log.mock.calls.flat().join("\n");
+  const errored = () => console.error.mock.calls.flat().join("\n");
+
+  it("철회 목록을 반영해 화면에 내고, 원래 ID·참여 코드는 어디에도 내지 않는다", () => {
+    const text = run();
+
+    expect(process.exitCode).toBeUndefined();
+    expect(logged()).toBe(text);
+    expect(text).toContain("실행 시점 기준");
+    expect(text).toContain("철회 목록 지문 1개");
+    expect(text).toContain("철회: EXP 1/2명(50.0%) / CON 0/1명(0.0%)");
+    expect(text).toContain("5일 이상 무활동");
+    const output = logged() + errored();
+    for (const raw of [
+      "anon-exp",
+      "anon-wd",
+      "anon-con",
+      "VL-EXP1",
+      "VL-WD01",
+      "VL-CON1",
+      "20270105-01",
+    ]) {
+      expect(output).not.toContain(raw);
+    }
+  });
+
+  it("빈 철회 목록 파일이면 철회 0명으로 실행한다", () => {
+    fs.writeFileSync(withdrawnPath, "");
+    const text = run();
+    expect(process.exitCode).toBeUndefined();
+    expect(text).toContain("철회 목록 지문 0개");
+    expect(text).toContain("철회: EXP 0/2명(0.0%)");
+  });
+
+  it("--withdrawn이 없으면 DB를 열기 전에 사용법을 알리고 실패로 끝난다", () => {
+    expect(run([])).toBeNull();
+    expect(process.exitCode).toBe(1);
+    expect(errored()).toContain("--withdrawn");
+    expect(console.log).not.toHaveBeenCalled();
+  });
+
+  it("철회 목록 파일이 없으면 빈 파일을 만들라고 알리고 실패로 끝난다", () => {
+    expect(run(["--withdrawn", path.join(dir, "none.txt")])).toBeNull();
+    expect(process.exitCode).toBe(1);
+    expect(errored()).toContain("빈 파일");
+    expect(console.log).not.toHaveBeenCalled();
+  });
+
+  it("형식이 틀린 줄이 있으면 줄 번호만 알리고 그 줄의 내용은 내지 않는다", () => {
+    fs.writeFileSync(
+      withdrawnPath,
+      `VL-WD01\n${fingerprint("anon-wd")}\nanon-exp\n`,
+    );
+    expect(run()).toBeNull();
+    expect(process.exitCode).toBe(1);
+    expect(errored()).toContain("1, 3");
+    expect(errored()).not.toContain("VL-WD01");
+    expect(errored()).not.toContain("anon-exp");
+    expect(console.log).not.toHaveBeenCalled();
+  });
+
+  it("DB 암호 키나 DB 파일이 없으면 실패로 끝난다", () => {
+    expect(
+      run(undefined, { SOURCE_DB_PATH: dbPath, DB_ENCRYPTION_KEY: "" }),
+    ).toBeNull();
+    expect(process.exitCode).toBe(1);
+    process.exitCode = undefined;
+
+    expect(
+      run(undefined, {
+        DB_ENCRYPTION_KEY: KEY,
+        SOURCE_DB_PATH: path.join(dir, "none.db"),
+      }),
+    ).toBeNull();
+    expect(process.exitCode).toBe(1);
+    expect(console.log).not.toHaveBeenCalled();
   });
 });
