@@ -322,7 +322,8 @@ function createTestDb() {
     CREATE TABLE participants (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       anonymousId TEXT NOT NULL UNIQUE,
-      group_code TEXT NOT NULL
+      group_code TEXT NOT NULL,
+      lastRecoveredAt TEXT
     );
     CREATE TABLE video_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -347,10 +348,15 @@ function createTestDb() {
   return db;
 }
 
-function insertParticipant(db, anonymousId, groupCode = "EXP") {
+function insertParticipant(
+  db,
+  anonymousId,
+  groupCode = "EXP",
+  lastRecoveredAt = null,
+) {
   db.prepare(
-    "INSERT INTO participants (anonymousId, group_code) VALUES (?, ?)",
-  ).run(anonymousId, groupCode);
+    "INSERT INTO participants (anonymousId, group_code, lastRecoveredAt) VALUES (?, ?, ?)",
+  ).run(anonymousId, groupCode, lastRecoveredAt);
 }
 
 // 도착 시각을 주지 않으면 시청 시각에 바로 도착한 것으로 둔다
@@ -453,6 +459,72 @@ describe("collectRecords — DB 조회", () => {
     });
     const [e] = collectRecords(db).events;
     expect(Math.round(e.arrivedMs - e.watchedMs)).toBe(DAY + 1000);
+  });
+
+  it("복구 시각이 있는 실험군·대조군 ID만 복구 이력으로 읽는다", () => {
+    db = createTestDb();
+    insertParticipant(db, "recovered", "CON", "2026-11-02T00:00:00.000Z");
+    insertParticipant(db, "never", "EXP");
+    insertParticipant(db, "tester", "TEST-EXP", "2026-11-02T00:00:00.000Z");
+    expect([...collectRecords(db).recoveredIds]).toEqual(["recovered"]);
+  });
+});
+
+describe("run — 복구 이력이 있는 ID의 세션 행 누락", () => {
+  let db;
+  afterEach(() => {
+    db?.close();
+    vi.restoreAllMocks();
+  });
+
+  it("그 뒤 활동이 있으면 복구한 ID는 따로 세고 복구하지 않은 ID는 누락 의심이며, 그 뒤 활동이 없으면 복구했어도 전송 대기다", () => {
+    db = createTestDb();
+    const recoveredAt = "2026-11-01T00:00:00.000Z";
+    insertParticipant(db, "two-pc", "EXP", recoveredAt);
+    insertParticipant(db, "one-pc", "CON");
+    insertParticipant(db, "two-pc-idle", "EXP", recoveredAt);
+    // 세션 행 없는 세션(신규 창 안) 뒤에, 세션 행까지 온 같은 ID의 활동이 있다
+    // 세션 ID는 출력에 그대로 나오므로 참여자 ID와 겹치지 않게 둔다
+    for (const [i, id] of ["two-pc", "one-pc"].entries()) {
+      insertEvent(db, {
+        eventId: `lost-${i}`,
+        anonymousId: id,
+        sessionId: `lost-${i}`,
+        watchedAt: "2026-11-08T12:00:00.000Z",
+      });
+      insertEvent(db, {
+        eventId: `later-${i}`,
+        anonymousId: id,
+        sessionId: `later-${i}`,
+        watchedAt: "2026-11-08T13:00:00.000Z",
+      });
+      insertSession(db, {
+        anonymousId: id,
+        sessionId: `later-${i}`,
+        endTime: "2026-11-08T13:10:00.000Z",
+        createdAt: "2026-11-08 13:10:01",
+      });
+    }
+    insertEvent(db, {
+      eventId: "lost-idle",
+      anonymousId: "two-pc-idle",
+      sessionId: "lost-idle",
+      watchedAt: "2026-11-08T12:00:00.000Z",
+    });
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const result = run(db, { now: NOW });
+
+    const ids = (name) => result[name].newRows.map((r) => r.anonymousId);
+    expect(result.missingRecovered).toMatchObject({ total: 1, newCount: 1 });
+    expect(ids("missingRecovered")).toEqual(["two-pc"]);
+    expect(ids("missingSuspected")).toEqual(["one-pc"]);
+    expect(ids("missingPending")).toEqual(["two-pc-idle"]);
+    const output = log.mock.calls.flat().join("\n");
+    expect(output).toContain(
+      "복구한 ID의 세션 행 누락(다른 PC 전송 대기일 수 있음): 전체 1건, 신규 1건",
+    );
+    expect(output).not.toContain("two-pc");
   });
 });
 
