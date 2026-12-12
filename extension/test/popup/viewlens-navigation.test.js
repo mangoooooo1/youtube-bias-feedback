@@ -570,8 +570,59 @@ describe("참여 기간이 끝난 뒤 — 머리말과 하루 탭", () => {
         participant({ group, installDate: INSTALL }),
         { now: COLLECTION_ENDS_AT() - 1 },
       );
-      expect(header(root)).toContain(`설치 ${TOTAL_DAYS}일째 · 종료 D-0`);
+      expect(header(root)).toContain(
+        `설치 ${TOTAL_DAYS}일째 · 오늘이 마지막 날`,
+      );
+      expect(header(root)).not.toContain("D-0");
       expect(header(root)).toContain("참여 중 · P-001");
+    },
+  );
+
+  it.each(["EXP", "CON"])(
+    "%s: 마지막 전날 머리말은 남은 날을 종료 D-1로 적는다",
+    async (group) => {
+      const { root } = await bootReady(
+        participant({ group, installDate: INSTALL }),
+        { now: COLLECTION_ENDS_AT() - DAY - 1 },
+      );
+      expect(header(root)).toContain(`설치 ${TOTAL_DAYS - 1}일째 · 종료 D-1`);
+      expect(header(root)).not.toContain("마지막 날");
+    },
+  );
+
+  // 대조군 홈 숫자 칸: 설명 줄 바로 위가 큰 글씨 값이다
+  const cellValue = (root, label) =>
+    [...root.querySelectorAll("div")]
+      .find((el) => el.textContent.trim() === label)
+      ?.previousElementSibling?.textContent.trim() ?? null;
+
+  it("대조군 홈의 남은 날 칸은 마지막 날에 D-0 대신 '오늘'과 '참여 기간 마지막 날'을 보인다", async () => {
+    const { root } = await bootReady(
+      participant({ group: "CON", installDate: INSTALL }),
+      { now: COLLECTION_ENDS_AT() - 1 },
+    );
+    expect(cellValue(root, "참여 기간 마지막 날")).toBe("오늘");
+    expect(cellValue(root, "참여 기간 종료까지")).toBeNull();
+    expect(root.textContent).not.toContain("D-0");
+  });
+
+  it("대조군 홈의 남은 날 칸은 마지막 전날까지 D-N과 '참여 기간 종료까지'를 보인다", async () => {
+    const { root } = await bootReady(
+      participant({ group: "CON", installDate: INSTALL }),
+      { now: COLLECTION_ENDS_AT() - DAY - 1 },
+    );
+    expect(cellValue(root, "참여 기간 종료까지")).toBe("D-1");
+    expect(cellValue(root, "참여 기간 마지막 날")).toBeNull();
+  });
+
+  it.each(["EXP", "CON"])(
+    "%s: 수집이 멈춘 뒤에는 머리말·화면 어디에도 '마지막 날'이 없다",
+    async (group) => {
+      const { root } = await bootReady(
+        participant({ group, installDate: INSTALL }),
+        { now: COLLECTION_ENDS_AT() },
+      );
+      expect(root.textContent).not.toContain("마지막 날");
     },
   );
 
