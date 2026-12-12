@@ -130,30 +130,39 @@ function bindOnboarding(root, onSubmit) {
   }
 
   // "이전에 설치한 적이 있는 [코드]님이 맞습니까?" 확인 모달 — "예"면 서버에서 기존
-  // anonymousId/installDate를 복구해 그대로 쓰고, "아니오"/복구 실패 시 신규 등록으로 진행한다.
+  // anonymousId/installDate를 복구해 그대로 쓴다. 이미 등록된 코드로 새로 등록하면 기기마다
+  // 일정·리뷰가 갈라지므로, "아니오"는 안내 뒤 코드 입력으로 돌려보내고 복구 실패는 다시 누르게 한다.
   function showRecoverConfirm(group, code) {
     root.insertAdjacentHTML("beforeend", screenRecoverConfirmModal(code));
     const modal = root.querySelector("#vl-recover-modal");
     const yesBtn = modal.querySelector("#vl-recover-yes");
-    const noBtn = modal.querySelector("#vl-recover-no");
+    const yesLabel = yesBtn.textContent;
+    const setShown = (selector, shown) => {
+      modal.querySelector(selector).style.display = shown ? "" : "none";
+    };
 
-    noBtn.addEventListener("click", () => {
-      modal.remove();
-      onSubmit({ group, code });
+    modal.querySelector("#vl-recover-no").addEventListener("click", () => {
+      setShown("#vl-recover-ask", false);
+      setShown("#vl-recover-guide", true);
     });
+    modal
+      .querySelector("#vl-recover-back")
+      .addEventListener("click", () => modal.remove());
 
     yesBtn.addEventListener("click", async () => {
       yesBtn.disabled = true;
       yesBtn.textContent = "확인하는 중…";
+      setShown("#vl-recover-err", false);
       const recovered = window.recoverParticipant
         ? await window.recoverParticipant(code)
         : null;
-      modal.remove();
       if (!recovered) {
-        // 서버에 등록 이력이 없거나(경쟁 상태 등) 오프라인(조용히 신규 등록으로 폴백)
-        onSubmit({ group, code });
+        yesBtn.disabled = false;
+        yesBtn.textContent = yesLabel;
+        setShown("#vl-recover-err", true);
         return;
       }
+      modal.remove();
       onSubmit({ group: recovered.group_code || group, code, recovered });
     });
   }
@@ -757,19 +766,34 @@ function participationEndedNotice({
 // 온보딩 중 재설치 확인 모달 — 참여코드가 이미 등록된 이력이 있을 때만 노출된다
 // (노출 여부는 bindOnboarding의 previouslyRegistered 분기가 판정). code는 사용자 입력을
 // 그대로 화면에 표시하므로 vlEscapeHtml로 이스케이프한다.
+// 질문(vl-recover-ask)과 "아니오" 뒤 안내(vl-recover-guide)를 함께 두고 표시만 바꾼다.
 function screenRecoverConfirmModal(code) {
   return `<div id="vl-recover-modal" style="position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:24px;background:color-mix(in oklab,var(--vl-ink) 45%,transparent)">
     <div style="width:100%;background:var(--vl-card);border-radius:18px;padding:26px 22px 22px;box-shadow:0 24px 60px -12px rgba(0,0,0,.4);text-align:center">
-      <div style="width:52px;height:52px;margin:0 auto;border-radius:50%;background:var(--vl-accent-soft);display:grid;place-items:center">
-        ${markSVG({ size: 26, filled: false, accent: "var(--vl-accent)" })}
+      <div id="vl-recover-ask">
+        <div style="width:52px;height:52px;margin:0 auto;border-radius:50%;background:var(--vl-accent-soft);display:grid;place-items:center">
+          ${markSVG({ size: 26, filled: false, accent: "var(--vl-accent)" })}
+        </div>
+        <div style="margin-top:16px;font-size:var(--vl-fs-5);font-weight:800;color:var(--vl-ink);letter-spacing:-0.02em">이전에 설치한 적이 있는<br/>${vlEscapeHtml(code)}님이 맞습니까?</div>
+        <p style="margin:9px 0 0;font-size:var(--vl-fs-3);line-height:1.6;color:var(--vl-ink-2);text-wrap:pretty">
+          맞다면 이전 기록을 그대로 이어서 확인할 수 있어요.
+        </p>
+        <p id="vl-recover-err" style="display:none;margin:12px 0 0;font-size:var(--vl-fs-3);line-height:1.5;color:var(--vl-warn);text-wrap:pretty">
+          이전 기록을 불러오지 못했어요. 인터넷 연결을 확인하고 잠시 뒤 다시 눌러 주세요. 계속되면 연구자에게 문의해 주세요.
+        </p>
+        <div style="margin-top:20px;display:flex;flex-direction:column;gap:8px">
+          <button id="vl-recover-yes" class="vl-press" style="padding:13px;border:none;border-radius:13px;background:var(--vl-accent);color:var(--vl-on-accent);font-size:var(--vl-fs-4);font-weight:700;cursor:pointer;font-family:inherit">예, 맞아요</button>
+          <button id="vl-recover-no" class="vl-press" style="padding:12px;border:none;border-radius:13px;background:transparent;color:var(--vl-ink-3);font-size:var(--vl-fs-3);font-weight:600;cursor:pointer;font-family:inherit">아니오, 처음이에요</button>
+        </div>
       </div>
-      <div style="margin-top:16px;font-size:var(--vl-fs-5);font-weight:800;color:var(--vl-ink);letter-spacing:-0.02em">이전에 설치한 적이 있는<br/>${vlEscapeHtml(code)}님이 맞습니까?</div>
-      <p style="margin:9px 0 0;font-size:var(--vl-fs-3);line-height:1.6;color:var(--vl-ink-2);text-wrap:pretty">
-        맞다면 이전 기록을 그대로 이어서 확인할 수 있어요.
-      </p>
-      <div style="margin-top:20px;display:flex;flex-direction:column;gap:8px">
-        <button id="vl-recover-yes" class="vl-press" style="padding:13px;border:none;border-radius:13px;background:var(--vl-accent);color:var(--vl-on-accent);font-size:var(--vl-fs-4);font-weight:700;cursor:pointer;font-family:inherit">예, 맞아요</button>
-        <button id="vl-recover-no" class="vl-press" style="padding:12px;border:none;border-radius:13px;background:transparent;color:var(--vl-ink-3);font-size:var(--vl-fs-3);font-weight:600;cursor:pointer;font-family:inherit">아니오, 처음이에요</button>
+      <div id="vl-recover-guide" style="display:none">
+        <div style="font-size:var(--vl-fs-5);font-weight:800;color:var(--vl-ink);letter-spacing:-0.02em">이미 등록된 코드예요</div>
+        <p style="margin:9px 0 0;font-size:var(--vl-fs-3);line-height:1.6;color:var(--vl-ink-2);text-wrap:pretty">
+          다른 PC에 설치했거나 다시 설치하는 경우라면 '예, 맞아요'를 눌러 주세요. 코드를 잘못 입력했다면 다시 입력해 주시고, 처음 설치하는데 이 화면이 보인다면 연구자에게 문의해 주세요.
+        </p>
+        <div style="margin-top:20px;display:flex;flex-direction:column">
+          <button id="vl-recover-back" class="vl-press" style="padding:13px;border:none;border-radius:13px;background:var(--vl-accent);color:var(--vl-on-accent);font-size:var(--vl-fs-4);font-weight:700;cursor:pointer;font-family:inherit">돌아가기</button>
+        </div>
       </div>
     </div>
   </div>`;
