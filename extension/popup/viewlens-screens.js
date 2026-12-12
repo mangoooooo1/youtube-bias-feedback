@@ -88,6 +88,8 @@ function bindOnboarding(root, onSubmit) {
   const btnLabel = btn.textContent;
 
   async function submit() {
+    // Enter는 꺼진 버튼과 달리 확인 중이거나 확인 창이 떠 있어도 들어오므로 여기서 거른다
+    if (btn.disabled || root.querySelector("#vl-recover-modal")) return;
     const raw = input.value.trim();
     if (!raw) {
       showErr("코드를 입력해 주세요.");
