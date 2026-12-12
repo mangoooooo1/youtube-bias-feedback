@@ -171,6 +171,102 @@ describe("실제 server/routes/participants.js 라우터 배선", () => {
     expect(JSON.stringify(res.body)).not.toContain("researcher-user");
   });
 
+  // 복구 요청 한도(IP당 15분 5회)를 다른 테스트와 나누지 않게 X-Real-IP를 따로 준다
+  it("POST /api/participants/recover — 복구하면 그 행에 서버 시각으로 마지막 복구 시각을 남기고, 설치일과 응답은 그대로다", async () => {
+    db.prepare("INSERT INTO issued_codes (code, group_code) VALUES (?, ?)").run(
+      "REC-TIME",
+      "EXP",
+    );
+    db.prepare(
+      "INSERT INTO participants (anonymousId, participantCode, group_code, installDate) VALUES (?, ?, ?, ?)",
+    ).run("rec-user", "REC-TIME", "EXP", "2026-08-12T00:00:00Z");
+
+    const res = await request(app)
+      .post("/api/participants/recover")
+      .set("X-Real-IP", "10.2.0.1")
+      .send({ participantCode: "REC-TIME" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({
+      anonymousId: "rec-user",
+      installDate: "2026-08-12T00:00:00Z",
+      group_code: "EXP",
+    });
+    expect(res.body.data).not.toHaveProperty("lastRecoveredAt");
+    expect(
+      db
+        .prepare(
+          "SELECT installDate, lastRecoveredAt FROM participants WHERE anonymousId = ?",
+        )
+        .get("rec-user"),
+    ).toEqual({
+      installDate: "2026-08-12T00:00:00Z",
+      lastRecoveredAt: "2026-08-13T01:00:00.000Z",
+    });
+  });
+
+  it("POST /api/participants/recover — 같은 코드로 등록된 행이 둘이면 처음 등록한 행에만 복구 시각을 남긴다", async () => {
+    db.prepare("INSERT INTO issued_codes (code, group_code) VALUES (?, ?)").run(
+      "REC-TWO",
+      "EXP",
+    );
+    const insert = db.prepare(
+      "INSERT INTO participants (anonymousId, participantCode, group_code, installDate) VALUES (?, ?, ?, ?)",
+    );
+    insert.run("rec-later", "REC-TWO", "EXP", "2026-08-11T00:00:00Z");
+    insert.run("rec-first", "REC-TWO", "EXP", "2026-08-10T00:00:00Z");
+
+    const res = await request(app)
+      .post("/api/participants/recover")
+      .set("X-Real-IP", "10.2.0.2")
+      .send({ participantCode: "REC-TWO" });
+
+    expect(res.status).toBe(200);
+    expect(
+      db
+        .prepare(
+          "SELECT anonymousId, lastRecoveredAt FROM participants ORDER BY anonymousId",
+        )
+        .all(),
+    ).toEqual([
+      { anonymousId: "rec-first", lastRecoveredAt: "2026-08-13T01:00:00.000Z" },
+      { anonymousId: "rec-later", lastRecoveredAt: null },
+    ]);
+  });
+
+  it("POST /api/participants/recover — 등록 이력이 없거나 연구자 확인용 코드라 404면 어떤 행에도 복구 시각을 남기지 않는다", async () => {
+    db.prepare("INSERT INTO issued_codes (code, group_code) VALUES (?, ?)").run(
+      "REC-NONE",
+      "EXP",
+    );
+    db.prepare("INSERT INTO issued_codes (code, group_code) VALUES (?, ?)").run(
+      "VL-TEX2",
+      "TEST-EXP",
+    );
+    db.prepare(
+      "INSERT INTO participants (anonymousId, participantCode, group_code, installDate) VALUES (?, ?, ?, ?)",
+    ).run("researcher-user", "VL-TEX2", "TEST-EXP", "2026-08-12T00:00:00Z");
+
+    const none = await request(app)
+      .post("/api/participants/recover")
+      .set("X-Real-IP", "10.2.0.3")
+      .send({ participantCode: "REC-NONE" });
+    const testCode = await request(app)
+      .post("/api/participants/recover")
+      .set("X-Real-IP", "10.2.0.4")
+      .send({ participantCode: "VL-TEX2" });
+
+    expect(none.status).toBe(404);
+    expect(testCode.status).toBe(404);
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM participants WHERE lastRecoveredAt IS NOT NULL",
+        )
+        .get().n,
+    ).toBe(0);
+  });
+
   it("POST /api/participants/study-end-review-event — 옛 duplicate 라우터엔 아예 없던 라우트, 실제 파일엔 등록돼 있다", async () => {
     const res = await request(app)
       .post("/api/participants/study-end-review-event")
