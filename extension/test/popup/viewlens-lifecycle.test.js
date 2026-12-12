@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/* global document, FileReader */
+/* global document, FileReader, KeyboardEvent */
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { loadPopup } from "./load-popup.js";
 import {
@@ -31,6 +31,11 @@ async function submitCode(root, code) {
   root.querySelector("#vl-onboard-input").value = code;
   click(root, "#vl-onboard-btn");
 }
+
+const pressEnter = (el) =>
+  el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+// 일어나지 않아야 하는 비동기 처리(두 번째 확인 요청 등)가 끝날 시간을 준다
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 describe("온보딩 완료 후", () => {
   it("처음 등록하는 코드면 새 익명 ID·설치일을 저장하고 서버에 등록한 뒤 홈 화면을 보여 준다", async () => {
@@ -305,6 +310,84 @@ describe("온보딩 완료 후", () => {
     click(root, "#vl-recover-no");
     expect(root.querySelector("#vl-recover-guide").style.display).toBe("");
     expect(server.paths()).not.toContain("/api/participants");
+  });
+
+  // Enter는 꺼진 확인 버튼과 달리 막히지 않아, 두 번 제출되면 확인 창이 겹치고 위 창의 버튼이 듣지 않는다
+  it("코드를 확인하는 중에 Enter를 한 번 더 눌러도 한 번만 확인한다", async () => {
+    let answer;
+    const held = new Promise((resolve) => {
+      answer = resolve;
+    });
+    const { root, server } = await bootPopup(
+      { serverUrl: SERVER },
+      {
+        responses: {
+          "/api/participants/validate": () => held,
+        },
+      },
+    );
+    const input = root.querySelector("#vl-onboard-input");
+    input.value = "AB-CDEF";
+    pressEnter(input);
+    await vi.waitFor(() =>
+      expect(server.count("/api/participants/validate")).toBe(1),
+    );
+    pressEnter(input);
+    await settle();
+
+    expect(server.count("/api/participants/validate")).toBe(1);
+    answer({
+      body: {
+        data: { valid: true, group_code: "EXP", previouslyRegistered: true },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-modal")).not.toBeNull(),
+    );
+    await settle();
+    expect(root.querySelectorAll("#vl-recover-modal")).toHaveLength(1);
+  });
+
+  it("확인 창이 떠 있을 때 입력란에서 Enter를 눌러도 창이 하나만 뜨고, 그 창의 '예'로 한 번 복구한다", async () => {
+    const oldInstall = daysAgo(3);
+    const { root, data, server } = await bootPopup(
+      { serverUrl: SERVER },
+      {
+        responses: {
+          "/api/participants/validate": {
+            data: {
+              valid: true,
+              group_code: "EXP",
+              previouslyRegistered: true,
+            },
+          },
+          "/api/participants/recover": {
+            data: {
+              anonymousId: "old-anon",
+              participantToken: "old-tok",
+              installDate: oldInstall,
+              group_code: "EXP",
+            },
+          },
+        },
+      },
+    );
+    const reload = stubReload();
+    const input = root.querySelector("#vl-onboard-input");
+    input.value = "AB-CDEF";
+    pressEnter(input);
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-modal")).not.toBeNull(),
+    );
+    pressEnter(input);
+    await settle();
+
+    expect(server.count("/api/participants/validate")).toBe(1);
+    expect(root.querySelectorAll("#vl-recover-modal")).toHaveLength(1);
+    click(root, "#vl-recover-yes");
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(server.count("/api/participants/recover")).toBe(1);
+    expect(data).toMatchObject({ anonymousId: "old-anon", group: "EXP" });
   });
 
   it("연구자 모드에서 온보딩으로 돌아가면 참여 정보만 지우고 시청 기록은 남긴 채 다시 연다", async () => {
