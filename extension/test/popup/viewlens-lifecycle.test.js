@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/* global document, FileReader */
+/* global document, FileReader, KeyboardEvent */
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { loadPopup } from "./load-popup.js";
 import {
@@ -31,6 +31,11 @@ async function submitCode(root, code) {
   root.querySelector("#vl-onboard-input").value = code;
   click(root, "#vl-onboard-btn");
 }
+
+const pressEnter = (el) =>
+  el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+// 일어나지 않아야 하는 비동기 처리(두 번째 확인 요청 등)가 끝날 시간을 준다
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 describe("온보딩 완료 후", () => {
   it("처음 등록하는 코드면 새 익명 ID·설치일을 저장하고 서버에 등록한 뒤 홈 화면을 보여 준다", async () => {
@@ -126,6 +131,263 @@ describe("온보딩 완료 후", () => {
     );
     expect(recover.body).toEqual({ participantCode: "AB-CDEF" });
     expect(server.paths()).not.toContain("/api/participants");
+  });
+
+  // 이미 등록된 코드로 새로 등록하면 같은 사람이 기기마다 다른 일정·리뷰를 받는다
+  it("이미 등록된 코드에서 '아니오'를 누르면 등록하지 않고 안내를 보이며, 돌아가기를 누르면 입력한 코드 그대로 입력 화면으로 돌아간다", async () => {
+    const { root, data, server } = await bootPopup(
+      { serverUrl: SERVER },
+      {
+        responses: {
+          "/api/participants/validate": {
+            data: {
+              valid: true,
+              group_code: "EXP",
+              previouslyRegistered: true,
+            },
+          },
+        },
+      },
+    );
+    await submitCode(root, "AB-CDEF");
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-no")).not.toBeNull(),
+    );
+    click(root, "#vl-recover-no");
+
+    const guide = root.querySelector("#vl-recover-guide");
+    expect(guide.style.display).toBe("");
+    expect(guide.textContent).toContain("이미 등록된 코드예요");
+    expect(root.querySelector("#vl-recover-ask").style.display).toBe("none");
+
+    click(root, "#vl-recover-back");
+    expect(root.querySelector("#vl-recover-modal")).toBeNull();
+    expect(root.querySelector("#vl-onboard-input").value).toBe("AB-CDEF");
+    expect(server.paths()).not.toContain("/api/participants");
+    expect(server.paths()).not.toContain("/api/participants/recover");
+    expect(data.group).toBeUndefined();
+    expect(data.participantCode).toBeUndefined();
+    expect(data.installDate).toBeUndefined();
+  });
+
+  it("복구 요청이 실패하면 새로 등록하지 않고 다시 누르라고 안내하며, 다시 눌러 성공하면 복구한다", async () => {
+    const oldInstall = daysAgo(3);
+    let recoverCalls = 0;
+    const { root, data, server } = await bootPopup(
+      { serverUrl: SERVER },
+      {
+        responses: {
+          "/api/participants/validate": {
+            data: {
+              valid: true,
+              group_code: "EXP",
+              previouslyRegistered: true,
+            },
+          },
+          "/api/participants/recover": () =>
+            ++recoverCalls === 1
+              ? { status: 500, body: {} }
+              : {
+                  body: {
+                    data: {
+                      anonymousId: "old-anon",
+                      participantToken: "old-tok",
+                      installDate: oldInstall,
+                      group_code: "EXP",
+                    },
+                  },
+                },
+        },
+      },
+    );
+    const reload = stubReload();
+    await submitCode(root, "AB-CDEF");
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-yes")).not.toBeNull(),
+    );
+    click(root, "#vl-recover-yes");
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-err").style.display).toBe(""),
+    );
+
+    const yes = root.querySelector("#vl-recover-yes");
+    expect(yes.disabled).toBe(false);
+    expect(yes.textContent).toBe("예, 맞아요");
+    expect(server.paths()).not.toContain("/api/participants");
+    expect(data.group).toBeUndefined();
+
+    click(root, "#vl-recover-yes");
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(recoverCalls).toBe(2);
+    expect(data).toMatchObject({
+      anonymousId: "old-anon",
+      participantCode: "AB-CDEF",
+      group: "EXP",
+      installDate: oldInstall,
+    });
+    expect(server.paths()).not.toContain("/api/participants");
+  });
+
+  // 기다리는 중에 "아니오" → "돌아가기"로 코드를 고치는 사이 늦은 성공이 오면 앞 코드로 온보딩된다
+  it("복구 응답을 기다리는 동안에는 '아니오'를 누를 수 없고, 응답이 오면 '예'로 고른 대로 복구한다", async () => {
+    const oldInstall = daysAgo(3);
+    let answer;
+    const held = new Promise((resolve) => {
+      answer = resolve;
+    });
+    const { root, data } = await bootPopup(
+      { serverUrl: SERVER },
+      {
+        responses: {
+          "/api/participants/validate": {
+            data: {
+              valid: true,
+              group_code: "EXP",
+              previouslyRegistered: true,
+            },
+          },
+          "/api/participants/recover": () => held,
+        },
+      },
+    );
+    const reload = stubReload();
+    await submitCode(root, "AB-CDEF");
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-yes")).not.toBeNull(),
+    );
+    click(root, "#vl-recover-yes");
+
+    expect(root.querySelector("#vl-recover-no").disabled).toBe(true);
+    click(root, "#vl-recover-no");
+    expect(root.querySelector("#vl-recover-guide").style.display).toBe("none");
+    expect(root.querySelector("#vl-recover-ask").style.display).toBe("");
+
+    answer({
+      body: {
+        data: {
+          anonymousId: "old-anon",
+          participantToken: "old-tok",
+          installDate: oldInstall,
+          group_code: "EXP",
+        },
+      },
+    });
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(data).toMatchObject({
+      anonymousId: "old-anon",
+      participantCode: "AB-CDEF",
+      group: "EXP",
+      installDate: oldInstall,
+    });
+  });
+
+  it("복구 요청이 실패하면 '아니오'도 다시 눌러 안내로 넘어갈 수 있다", async () => {
+    const { root, server } = await bootPopup(
+      { serverUrl: SERVER },
+      {
+        responses: {
+          "/api/participants/validate": {
+            data: {
+              valid: true,
+              group_code: "EXP",
+              previouslyRegistered: true,
+            },
+          },
+          "/api/participants/recover": () => ({ status: 500, body: {} }),
+        },
+      },
+    );
+    await submitCode(root, "AB-CDEF");
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-yes")).not.toBeNull(),
+    );
+    click(root, "#vl-recover-yes");
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-err").style.display).toBe(""),
+    );
+
+    expect(root.querySelector("#vl-recover-no").disabled).toBe(false);
+    click(root, "#vl-recover-no");
+    expect(root.querySelector("#vl-recover-guide").style.display).toBe("");
+    expect(server.paths()).not.toContain("/api/participants");
+  });
+
+  // Enter는 꺼진 확인 버튼과 달리 막히지 않아, 두 번 제출되면 확인 창이 겹치고 위 창의 버튼이 듣지 않는다
+  it("코드를 확인하는 중에 Enter를 한 번 더 눌러도 한 번만 확인한다", async () => {
+    let answer;
+    const held = new Promise((resolve) => {
+      answer = resolve;
+    });
+    const { root, server } = await bootPopup(
+      { serverUrl: SERVER },
+      {
+        responses: {
+          "/api/participants/validate": () => held,
+        },
+      },
+    );
+    const input = root.querySelector("#vl-onboard-input");
+    input.value = "AB-CDEF";
+    pressEnter(input);
+    await vi.waitFor(() =>
+      expect(server.count("/api/participants/validate")).toBe(1),
+    );
+    pressEnter(input);
+    await settle();
+
+    expect(server.count("/api/participants/validate")).toBe(1);
+    answer({
+      body: {
+        data: { valid: true, group_code: "EXP", previouslyRegistered: true },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-modal")).not.toBeNull(),
+    );
+    await settle();
+    expect(root.querySelectorAll("#vl-recover-modal")).toHaveLength(1);
+  });
+
+  it("확인 창이 떠 있을 때 입력란에서 Enter를 눌러도 창이 하나만 뜨고, 그 창의 '예'로 한 번 복구한다", async () => {
+    const oldInstall = daysAgo(3);
+    const { root, data, server } = await bootPopup(
+      { serverUrl: SERVER },
+      {
+        responses: {
+          "/api/participants/validate": {
+            data: {
+              valid: true,
+              group_code: "EXP",
+              previouslyRegistered: true,
+            },
+          },
+          "/api/participants/recover": {
+            data: {
+              anonymousId: "old-anon",
+              participantToken: "old-tok",
+              installDate: oldInstall,
+              group_code: "EXP",
+            },
+          },
+        },
+      },
+    );
+    const reload = stubReload();
+    const input = root.querySelector("#vl-onboard-input");
+    input.value = "AB-CDEF";
+    pressEnter(input);
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-modal")).not.toBeNull(),
+    );
+    pressEnter(input);
+    await settle();
+
+    expect(server.count("/api/participants/validate")).toBe(1);
+    expect(root.querySelectorAll("#vl-recover-modal")).toHaveLength(1);
+    click(root, "#vl-recover-yes");
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(server.count("/api/participants/recover")).toBe(1);
+    expect(data).toMatchObject({ anonymousId: "old-anon", group: "EXP" });
   });
 
   it("연구자 모드에서 온보딩으로 돌아가면 참여 정보만 지우고 시청 기록은 남긴 채 다시 연다", async () => {

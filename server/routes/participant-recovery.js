@@ -34,9 +34,17 @@ function findEarliestParticipant(db, participantCode) {
   );
 }
 
+/** 복구한 참여자 행에 마지막 복구 시각을 남긴다. 정합성 점검이 두 기기를 쓸 수 있는 ID를 알아보는 데 쓴다 */
+function recordRecovery(db, anonymousId) {
+  db.prepare(
+    "UPDATE participants SET lastRecoveredAt = ? WHERE anonymousId = ?",
+  ).run(new Date().toISOString(), anonymousId);
+}
+
 module.exports = {
   TEST_GROUPS,
   issuedGroupOf,
   isPreviouslyRegistered,
   findEarliestParticipant,
+  recordRecovery,
 };

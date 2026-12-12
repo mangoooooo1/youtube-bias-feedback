@@ -44,6 +44,7 @@ function initializeDB() {
     addColumn("video_events", "watchStatsReceivedAt", "TEXT");
     addColumn("period_review_versions", "inputSnapshot", "TEXT");
     addColumn("today_review_versions", "inputSnapshot", "TEXT");
+    addColumn("participants", "lastRecoveredAt", "TEXT");
     assertLatestColumns();
     backfillPeriodReviewVersions();
     backfillTodayReviewVersions();
@@ -135,6 +136,8 @@ function execSchema() {
       -- 설문 연동 코드 검증 통과 시각 (최초 1회만, verifyAndRecordStudyEndCode) —
       -- getPeriodReviews가 대조군 데이터 반환 여부를 판단할 때 이 값도 함께 확인한다.
       studyEndCodeVerifiedAt TEXT,
+      -- 같은 코드로 다른 PC에 설치하거나 다시 설치해 복구한 마지막 시각. 일정에는 쓰지 않는다
+      lastRecoveredAt TEXT,
       createdAt       TEXT    DEFAULT (datetime('now'))
     );
 

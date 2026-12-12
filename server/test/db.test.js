@@ -540,6 +540,50 @@ describe("initializeDB — 리뷰 이력의 inputSnapshot 소급 추가", () => 
   );
 });
 
+describe("initializeDB — participants.lastRecoveredAt 소급 추가", () => {
+  it("열이 없는 기존 participants에 열을 추가하고, 기존 행은 값 없이 그대로 남긴다", () => {
+    const keep = db
+      .prepare("PRAGMA table_info(participants)")
+      .all()
+      .map((c) => c.name)
+      .filter((name) => name !== "lastRecoveredAt")
+      .join(", ");
+    db.exec(
+      `CREATE TABLE old_participants AS SELECT ${keep} FROM participants WHERE 0`,
+    );
+    db.exec("DROP TABLE participants");
+    db.exec("ALTER TABLE old_participants RENAME TO participants");
+    db.prepare(
+      `INSERT INTO participants (anonymousId, participantCode, group_code, installDate)
+       VALUES ('recover-old', 'OLD-CODE', 'EXP', '2026-12-01T12:00:00.000Z')`,
+    ).run();
+    try {
+      initializeDB();
+
+      expect(
+        db
+          .prepare(
+            "SELECT installDate, lastRecoveredAt FROM participants WHERE anonymousId = 'recover-old'",
+          )
+          .all(),
+      ).toEqual([
+        { installDate: "2026-12-01T12:00:00.000Z", lastRecoveredAt: null },
+      ]);
+    } finally {
+      db.exec("DROP TABLE participants");
+      initializeDB();
+    }
+  });
+
+  it("새로 만든 DB의 participants에도 열이 있다", () => {
+    const columns = db
+      .prepare("PRAGMA table_info(participants)")
+      .all()
+      .map((c) => c.name);
+    expect(columns).toContain("lastRecoveredAt");
+  });
+});
+
 describe("initializeDB — 예전 스키마 DB 감지", () => {
   // 인덱스가 없는 새 열은 CREATE TABLE IF NOT EXISTS로 추가되지 않고 오류도 나지 않는다.
   // 재생성을 잊고 배포하면 서버는 뜨고 오늘 리뷰만 조용히 실패하므로, 시작 단계에서 막는다.

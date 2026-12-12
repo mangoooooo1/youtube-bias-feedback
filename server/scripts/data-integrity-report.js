@@ -4,7 +4,9 @@
  *
  * 영상 기록(video_events)과 세션 행(sessions)이 서로 맞는지 확인한다.
  * - 세션 ID 공유: 한 sessionId를 둘 이상의 참여자가 쓴다
- * - 세션 행 누락: 영상 기록은 있는데 세션 행이 없다. 그 뒤 활동이 있으면 누락 의심, 없으면 전송 대기 의심
+ * - 세션 행 누락: 영상 기록은 있는데 세션 행이 없다. 그 뒤 활동이 있으면 누락 의심, 없으면 전송 대기 의심.
+ *   그 뒤 활동이 있어도 복구 이력이 있는 ID면 따로 센다. 서버는 기기를 모르므로, 같은 ID를 쓰는 다른 PC의
+ *   활동 때문에 꺼 둔 PC의 전송 대기가 누락 의심으로 보일 수 있다. 같은 ID를 두 PC가 쓰는 길은 복구뿐이다
  * - 분포 미확정: 분포가 비어 있는 세션
  * - 같은 영상 10초 중복: 같은 참여자·같은 영상이 10초 안에 다시 기록됐다
  * - 세션 시청 수 불일치: 세션 영상 수 ≠ 기록 수 − 같은 세션 안에서 앞 기록에 이어진 기록 수
@@ -52,8 +54,8 @@ const toMs = (column) => `(julianday(${column}) - 2440587.5) * 86400000.0`;
 const sessionKey = (anonymousId, sessionId) => `${anonymousId}\n${sessionId}`;
 
 /**
- * TEST 그룹을 뺀 영상 기록과 세션 행을 읽는다. 시각은 ms로 바꿔 둔다.
- * @returns {{events: object[], sessions: object[]}}
+ * TEST 그룹을 뺀 영상 기록과 세션 행, 복구 이력이 있는 ID를 읽는다. 시각은 ms로 바꿔 둔다.
+ * @returns {{events: object[], sessions: object[], recoveredIds: Set<string>}}
  */
 function collectRecords(db) {
   const placeholders = [...TEST_GROUPS].map(() => "?").join(",");
@@ -77,7 +79,16 @@ function collectRecords(db) {
         WHERE p.group_code NOT IN (${placeholders})`,
     )
     .all(...TEST_GROUPS);
-  return { events, sessions };
+  const recoveredIds = new Set(
+    db
+      .prepare(
+        `SELECT anonymousId FROM participants
+          WHERE lastRecoveredAt IS NOT NULL AND group_code NOT IN (${placeholders})`,
+      )
+      .pluck()
+      .all(...TEST_GROUPS),
+  );
+  return { events, sessions, recoveredIds };
 }
 
 /** sessionId가 있는 영상 기록을 (참여자, 세션)별로 묶는다. */
@@ -251,6 +262,7 @@ const CHECK_LABELS = {
   sharedSessionIds: "세션 ID 공유",
   missingSuspected: "세션 행 누락 의심(이후 활동 있음)",
   missingPending: "세션 행 전송 대기 의심(이후 활동 없음)",
+  missingRecovered: "복구한 ID의 세션 행 누락(다른 PC 전송 대기일 수 있음)",
   undeterminedDistribution: "분포 미확정 세션",
   nearDuplicates: "같은 영상 10초 중복",
   sessionCountMismatches: "세션 시청 수 불일치",
@@ -295,12 +307,14 @@ function printReport(result) {
  * @returns {Record<keyof CHECK_LABELS, {total: number, newCount: number, newRows: object[]}>}
  */
 function run(db, { now = Date.now() } = {}) {
-  const { events, sessions } = collectRecords(db);
+  const { events, sessions, recoveredIds } = collectRecords(db);
   const missing = findMissingSessions(events, sessions);
+  const recovered = (m) => recoveredIds.has(m.anonymousId);
   const checks = {
     sharedSessionIds: findSharedSessionIds(events),
-    missingSuspected: missing.filter((m) => m.laterActivity),
+    missingSuspected: missing.filter((m) => m.laterActivity && !recovered(m)),
     missingPending: missing.filter((m) => !m.laterActivity),
+    missingRecovered: missing.filter((m) => m.laterActivity && recovered(m)),
     undeterminedDistribution: findUndeterminedSessions(sessions),
     nearDuplicates: findNearDuplicates(events),
     sessionCountMismatches: findSessionCountMismatches(events, sessions),
@@ -336,6 +350,7 @@ const CHECK_TAGS = {
   sharedSessionIds: "shared_session_ids",
   missingSuspected: "missing_suspected",
   missingPending: "missing_pending",
+  missingRecovered: "missing_recovered",
   undeterminedDistribution: "undetermined_distribution",
   nearDuplicates: "near_duplicates",
   sessionCountMismatches: "session_count_mismatches",

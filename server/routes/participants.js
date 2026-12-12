@@ -2,7 +2,10 @@ const express = require("express");
 const { db } = require("../db");
 const { success, fail, ERROR_CODES } = require("../middleware/responseHandler");
 const { recordStudyEndReviewEvent } = require("./study-end-review-event");
-const { findEarliestParticipant } = require("./participant-recovery");
+const {
+  findEarliestParticipant,
+  recordRecovery,
+} = require("./participant-recovery");
 const {
   registerParticipant,
   validateParticipantCode,
@@ -126,6 +129,7 @@ router.post("/recover", recoverRateLimit, (req, res) => {
     );
   }
 
+  recordRecovery(db, row.anonymousId);
   return success(res, {
     ...row,
     participantToken: issueParticipantToken(row.anonymousId),
