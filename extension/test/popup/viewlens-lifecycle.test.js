@@ -223,6 +223,90 @@ describe("온보딩 완료 후", () => {
     expect(server.paths()).not.toContain("/api/participants");
   });
 
+  // 기다리는 중에 "아니오" → "돌아가기"로 코드를 고치는 사이 늦은 성공이 오면 앞 코드로 온보딩된다
+  it("복구 응답을 기다리는 동안에는 '아니오'를 누를 수 없고, 응답이 오면 '예'로 고른 대로 복구한다", async () => {
+    const oldInstall = daysAgo(3);
+    let answer;
+    const held = new Promise((resolve) => {
+      answer = resolve;
+    });
+    const { root, data } = await bootPopup(
+      { serverUrl: SERVER },
+      {
+        responses: {
+          "/api/participants/validate": {
+            data: {
+              valid: true,
+              group_code: "EXP",
+              previouslyRegistered: true,
+            },
+          },
+          "/api/participants/recover": () => held,
+        },
+      },
+    );
+    const reload = stubReload();
+    await submitCode(root, "AB-CDEF");
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-yes")).not.toBeNull(),
+    );
+    click(root, "#vl-recover-yes");
+
+    expect(root.querySelector("#vl-recover-no").disabled).toBe(true);
+    click(root, "#vl-recover-no");
+    expect(root.querySelector("#vl-recover-guide").style.display).toBe("none");
+    expect(root.querySelector("#vl-recover-ask").style.display).toBe("");
+
+    answer({
+      body: {
+        data: {
+          anonymousId: "old-anon",
+          participantToken: "old-tok",
+          installDate: oldInstall,
+          group_code: "EXP",
+        },
+      },
+    });
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(data).toMatchObject({
+      anonymousId: "old-anon",
+      participantCode: "AB-CDEF",
+      group: "EXP",
+      installDate: oldInstall,
+    });
+  });
+
+  it("복구 요청이 실패하면 '아니오'도 다시 눌러 안내로 넘어갈 수 있다", async () => {
+    const { root, server } = await bootPopup(
+      { serverUrl: SERVER },
+      {
+        responses: {
+          "/api/participants/validate": {
+            data: {
+              valid: true,
+              group_code: "EXP",
+              previouslyRegistered: true,
+            },
+          },
+          "/api/participants/recover": () => ({ status: 500, body: {} }),
+        },
+      },
+    );
+    await submitCode(root, "AB-CDEF");
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-yes")).not.toBeNull(),
+    );
+    click(root, "#vl-recover-yes");
+    await vi.waitFor(() =>
+      expect(root.querySelector("#vl-recover-err").style.display).toBe(""),
+    );
+
+    expect(root.querySelector("#vl-recover-no").disabled).toBe(false);
+    click(root, "#vl-recover-no");
+    expect(root.querySelector("#vl-recover-guide").style.display).toBe("");
+    expect(server.paths()).not.toContain("/api/participants");
+  });
+
   it("연구자 모드에서 온보딩으로 돌아가면 참여 정보만 지우고 시청 기록은 남긴 채 다시 연다", async () => {
     const { root, data } = await bootPopup(
       participant({
