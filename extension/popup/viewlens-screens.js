@@ -136,12 +136,13 @@ function bindOnboarding(root, onSubmit) {
     root.insertAdjacentHTML("beforeend", screenRecoverConfirmModal(code));
     const modal = root.querySelector("#vl-recover-modal");
     const yesBtn = modal.querySelector("#vl-recover-yes");
+    const noBtn = modal.querySelector("#vl-recover-no");
     const yesLabel = yesBtn.textContent;
     const setShown = (selector, shown) => {
       modal.querySelector(selector).style.display = shown ? "" : "none";
     };
 
-    modal.querySelector("#vl-recover-no").addEventListener("click", () => {
+    noBtn.addEventListener("click", () => {
       setShown("#vl-recover-ask", false);
       setShown("#vl-recover-guide", true);
     });
@@ -150,7 +151,9 @@ function bindOnboarding(root, onSubmit) {
       .addEventListener("click", () => modal.remove());
 
     yesBtn.addEventListener("click", async () => {
+      // 기다리는 중에 답을 바꾸면 늦게 온 성공이 그 답을 덮으므로 "아니오"도 막는다
       yesBtn.disabled = true;
+      noBtn.disabled = true;
       yesBtn.textContent = "확인하는 중…";
       setShown("#vl-recover-err", false);
       const recovered = window.recoverParticipant
@@ -158,6 +161,7 @@ function bindOnboarding(root, onSubmit) {
         : null;
       if (!recovered) {
         yesBtn.disabled = false;
+        noBtn.disabled = false;
         yesBtn.textContent = yesLabel;
         setShown("#vl-recover-err", true);
         return;
