@@ -148,9 +148,13 @@ function _popupHeader(
 ) {
   const isTest = groupCfg.code.startsWith("TEST");
   const statusLabel = collectionEnded ? "참여 기간 종료" : "참여 중";
+  // 마지막 날의 "D-0"은 이미 끝난 것으로 읽혀, 수집 중인 마지막 날은 따로 적는다
+  const daysLeft = Math.max(0, VL.TOTAL_DAYS - day);
   const dayText = collectionEnded
     ? `${day}일 참여 완료`
-    : `설치 ${day}일째 · 종료 D-${Math.max(0, VL.TOTAL_DAYS - day)}`;
+    : daysLeft === 0
+      ? `설치 ${day}일째 · 오늘이 마지막 날`
+      : `설치 ${day}일째 · 종료 D-${daysLeft}`;
   // 수집이 멈추면 배지 앞에 깜빡이는 점을 달고, 올리거나 포커스하면 다음 단계 안내를 띄운다
   const endedDot = endedNotice
     ? `<span style="width:6px;height:6px;border-radius:50%;background:var(--vl-accent);flex-shrink:0;animation:vlBlink 1.6s ease-in-out infinite"></span>`

@@ -622,6 +622,7 @@ function screenFeedback(currentWeek, selWeek, periodView, focus = null) {
 
 function screenControlHome(day, stats = {}) {
   const ended = !!stats.collectionEnded;
+  const daysLeft = Math.max(0, VL.TOTAL_DAYS - day);
   // 로컬 기록으로 대체된 때도 ⓘ가 사라지지 않게 늘 단다(문구가 "확인되면 빼요"라 어긋나지 않는다)
   const cells = [
     {
@@ -634,7 +635,10 @@ function screenControlHome(day, stats = {}) {
       l: "지금까지 시청한 영상",
     },
     { v: `${day}일째`, l: "ViewLens와 함께한 지" },
-    { v: `D-${Math.max(0, VL.TOTAL_DAYS - day)}`, l: "참여 기간 종료까지" },
+    // 마지막 날의 "D-0"은 이미 끝난 것으로 읽혀 따로 적는다(끝난 뒤에는 이 칸들이 없다)
+    daysLeft === 0
+      ? { v: "오늘", l: "참여 기간 마지막 날" }
+      : { v: `D-${daysLeft}`, l: "참여 기간 종료까지" },
   ];
   // 라벨 줄이 position:relative여야 ⓘ(vl-tip-line) 툴팁이 이 줄 위로 펼쳐진다(없으면 팝업 밖으로 나감)
   const gridCells = cells
