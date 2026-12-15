@@ -55,7 +55,28 @@ function startApp(env) {
   child.stdout.on("data", (chunk) => (output += chunk));
   child.stderr.on("data", (chunk) => (output += chunk));
   const exited = new Promise((resolve) => child.once("exit", resolve));
-  return { output: () => output, exited };
+  // exit 뒤에도 출력이 남아 있을 수 있어, 출력까지 다 받은 시점은 close로 안다
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  return { output: () => output, exited, closed };
+}
+
+// 거부해야 할 설정에서도 서버가 뜨면 끝나기를 기다리다 시간 초과로만 실패하므로,
+// 프로세스가 끝나거나 포트를 열 때까지만 기다린다
+async function waitForExitOrListen(proc) {
+  const deadline = Date.now() + BOOT_TIMEOUT_MS;
+  while (child.exitCode === null && !proc.output().includes("Server running")) {
+    if (Date.now() > deadline) {
+      throw new Error(`종료도 기동도 없이 시간 초과:\n${proc.output()}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (child.exitCode !== null) await proc.closed;
+}
+
+// 떠 있는 서버는 DB 파일 잠금이 풀린 뒤 폴더를 지우도록 종료까지 기다린다
+async function stopApp(proc) {
+  if (child.exitCode === null) child.kill();
+  await proc.exited;
 }
 
 async function waitFor(condition, proc) {
@@ -119,6 +140,82 @@ describe("app.js 진입점", () => {
         "DB_ENCRYPTION_KEY 환경변수가 필요합니다.",
       );
       expect(proc.output()).not.toContain("Server running");
+    },
+    BOOT_TIMEOUT_MS + 5000,
+  );
+
+  it(
+    "운영 설정에서 PARTICIPANT_TOKEN_SECRET이 비면 포트를 열지 않고 오류 감시가 잡는 줄을 남기고 끝난다",
+    async () => {
+      const port = await freePort();
+      const proc = startApp((dir) => ({
+        NODE_ENV: "production",
+        DB_ENCRYPTION_KEY: "vitest-app-entry-only",
+        DB_PATH: path.join(dir, "app-entry.db"),
+        PORT: String(port),
+      }));
+
+      try {
+        await waitForExitOrListen(proc);
+
+        expect(proc.output()).not.toContain("Server running");
+        expect(child.exitCode).toBeGreaterThan(0);
+        expect(proc.output()).toMatch(/^\[Error\] .*PARTICIPANT_TOKEN_SECRET/m);
+      } finally {
+        await stopApp(proc);
+      }
+    },
+    BOOT_TIMEOUT_MS + 5000,
+  );
+
+  it(
+    "NODE_ENV가 없으면 포트를 열지 않고 오류 감시가 잡는 줄을 남기고 끝난다",
+    async () => {
+      const port = await freePort();
+      // 토큰 비밀값까지 넣어 NODE_ENV 하나만 빠진 설정으로 띄운다
+      const proc = startApp((dir) => ({
+        NODE_ENV: undefined,
+        DB_ENCRYPTION_KEY: "vitest-app-entry-only",
+        PARTICIPANT_TOKEN_SECRET: "vitest-app-entry-only",
+        DB_PATH: path.join(dir, "app-entry.db"),
+        PORT: String(port),
+      }));
+
+      try {
+        await waitForExitOrListen(proc);
+
+        expect(proc.output()).not.toContain("Server running");
+        expect(child.exitCode).toBeGreaterThan(0);
+        expect(proc.output()).toMatch(/^\[Error\] .*NODE_ENV/m);
+      } finally {
+        await stopApp(proc);
+      }
+    },
+    BOOT_TIMEOUT_MS + 5000,
+  );
+
+  it(
+    "운영 설정에서 토큰 비밀값이 있어도 DB_ENCRYPTION_KEY가 비면 포트를 열지 않고 끝난다",
+    async () => {
+      const port = await freePort();
+      const proc = startApp((dir) => ({
+        NODE_ENV: "production",
+        PARTICIPANT_TOKEN_SECRET: "vitest-app-entry-only",
+        DB_PATH: path.join(dir, "app-entry.db"),
+        PORT: String(port),
+      }));
+
+      try {
+        await waitForExitOrListen(proc);
+
+        expect(proc.output()).not.toContain("Server running");
+        expect(child.exitCode).toBeGreaterThan(0);
+        expect(proc.output()).toContain(
+          "DB_ENCRYPTION_KEY 환경변수가 필요합니다.",
+        );
+      } finally {
+        await stopApp(proc);
+      }
     },
     BOOT_TIMEOUT_MS + 5000,
   );

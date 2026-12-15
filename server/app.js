@@ -1,6 +1,17 @@
 // dd-trace.init()의 env 태그에 반영되도록 .env를 먼저 읽는다
 require("dotenv").config();
 
+// 운영 판정·참여자 인증에 필요한 값이 비면 포트를 열기 전에 멈춘다. [Error] 줄은 오류 감시가 바로 알린다
+const startupProblems = require("./startup-check").findStartupProblems(
+  process.env,
+);
+if (startupProblems.length > 0) {
+  for (const problem of startupProblems) {
+    console.error(`[Error] 기동 중단: ${problem}`);
+  }
+  process.exit(1);
+}
+
 // dd-trace는 express 등을 require-hook으로 패치하므로 다른 모듈보다 먼저 초기화한다
 require("./tracing").initTracer(process.env.NODE_ENV || "development");
 
