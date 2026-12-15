@@ -55,6 +55,18 @@ describe("traceRef", () => {
     expect(traceRef(tracer)).toBe("");
   });
 
+  it("주입 결과에 trace·span ID가 다 있지 않으면 빈 문자열이다", () => {
+    const noDd = fakeTracer({ span: spanWithContext, inject: () => {} });
+    expect(traceRef(noDd)).toBe("");
+    const noSpanId = fakeTracer({
+      span: spanWithContext,
+      inject: (_ctx, _format, carrier) => {
+        carrier.dd = { trace_id: "69a1b2c3d4e5f60718293a4b5c6d7e8f" };
+      },
+    });
+    expect(traceRef(noSpanId)).toBe("");
+  });
+
   it("인자가 없으면 useTracer로 지정한 tracer를 쓴다", () => {
     expect(traceRef()).toBe("");
     useTracer(fakeTracer({ span: spanWithContext }));
