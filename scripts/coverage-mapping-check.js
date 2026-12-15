@@ -1,8 +1,9 @@
 const fs = require("fs");
 const path = require("path");
 
-// 커버리지 줄 매핑 오류를 감시한다. 한 문장이라도 실행된 파일인데 `module.exports =` 줄이
-// 0회로 찍혔으면 줄이 밀린 것으로 센다(파일이 불리면 그 줄은 반드시 실행된다).
+// 커버리지 줄 매핑 오류를 감시한다. 둘 중 하나라도 해당하는 파일을 센다.
+// - 한 문장이라도 실행된 파일인데 `module.exports =` 줄이 0회: 줄이 밀렸다(파일이 불리면 그 줄은 반드시 실행된다)
+// - 같은 시작 위치(줄:칸)의 문장이 둘 이상: 프로젝트마다 다르게 맞춘 결과가 합쳐졌다
 // 기준값보다 많으면 ::warning만 남기고, CI를 실패시키지 않는다.
 // 사용: node scripts/coverage-mapping-check.js [coverage-final.json 경로]
 const ROOT = path.join(__dirname, "..");
@@ -31,27 +32,43 @@ function lineHits(cov, line) {
   return hits;
 }
 
+function zeroExportLines(file, cov) {
+  // 파일 전체가 0%면(자식 프로세스로만 띄우는 app.js 등) 매핑과 무관하다
+  if (!Object.values(cov.s).some((n) => n > 0)) return [];
+  let source;
+  try {
+    source = fs.readFileSync(file, "utf8").split(/\r?\n/);
+  } catch {
+    return [];
+  }
+  const lines = [];
+  source.forEach((text, i) => {
+    if (EXPORTS_LINE.test(text) && lineHits(cov, i + 1) === 0) {
+      lines.push(i + 1);
+    }
+  });
+  return lines;
+}
+
+function duplicateStarts(cov) {
+  const counts = new Map();
+  for (const { start } of Object.values(cov.statementMap)) {
+    const key = `${start.line}:${start.column}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return [...counts].filter(([, n]) => n > 1).map(([key]) => key);
+}
+
 function findMappingErrors(final) {
   const errors = [];
   for (const [file, cov] of Object.entries(final)) {
-    // 파일 전체가 0%면(자식 프로세스로만 띄우는 app.js 등) 매핑과 무관하다
-    if (!Object.values(cov.s).some((n) => n > 0)) continue;
-    let source;
-    try {
-      source = fs.readFileSync(file, "utf8").split(/\r?\n/);
-    } catch {
-      continue;
-    }
-    const zeroLines = [];
-    source.forEach((text, i) => {
-      if (EXPORTS_LINE.test(text) && lineHits(cov, i + 1) === 0) {
-        zeroLines.push(i + 1);
-      }
-    });
-    if (zeroLines.length > 0) {
+    const zeroLines = zeroExportLines(file, cov);
+    const dupStarts = duplicateStarts(cov);
+    if (zeroLines.length > 0 || dupStarts.length > 0) {
       errors.push({
         file: path.relative(ROOT, file).split(path.sep).join("/"),
-        lines: zeroLines,
+        zeroLines,
+        dupStarts,
       });
     }
   }
@@ -71,19 +88,25 @@ const errors = findMappingErrors(
 report([
   "## 커버리지 줄 매핑 점검",
   "",
-  `실행된 파일인데 \`module.exports =\` 줄이 0회로 찍힌 파일: **${errors.length}개** (기준값 ${BASELINE}개)`,
+  `줄 매핑이 틀린 파일: **${errors.length}개** (기준값 ${BASELINE}개)`,
+  "",
+  "- `module.exports =` 0회: 실행된 파일인데 이 줄이 0회로 찍힘(줄이 밀림)",
+  "- 시작 위치 겹침: 같은 줄:칸에서 시작하는 문장이 둘 이상(다르게 맞춘 결과가 합쳐짐)",
   "",
   ...(errors.length > 0
     ? [
-        "| 파일 | 0회로 찍힌 줄 |",
-        "|---|---|",
-        ...errors.map((e) => `| ${e.file} | ${e.lines.join(", ")} |`),
+        "| 파일 | `module.exports =` 0회 줄 | 시작 위치 겹침 |",
+        "|---|---|---|",
+        ...errors.map(
+          (e) =>
+            `| ${e.file} | ${e.zeroLines.join(", ") || "-"} | ${e.dupStarts.join(", ") || "-"} |`,
+        ),
       ]
     : []),
 ]);
 
 if (errors.length > BASELINE) {
   console.log(
-    `::warning title=커버리지 줄 매핑::줄이 밀린 파일이 ${errors.length}개로 기준값 ${BASELINE}개보다 많습니다: ${errors.map((e) => e.file).join(", ")}`,
+    `::warning title=커버리지 줄 매핑::줄 매핑이 틀린 파일이 ${errors.length}개로 기준값 ${BASELINE}개보다 많습니다: ${errors.map((e) => e.file).join(", ")}`,
   );
 }
