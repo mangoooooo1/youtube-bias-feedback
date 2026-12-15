@@ -18,7 +18,28 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
+    permissions:
+      actions: read
     steps:
+      # 수동 실행도 main에서 CI가 성공한 커밋만 배포한다. 아니면 서버를 건드리기 전에 멈춘다
+      - name: Check manual deploy source
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "수동 배포는 main에서만 할 수 있어 배포를 중단합니다(고른 ref: $REF). Run workflow에서 main을 고르세요." >&2
+            exit 1
+          fi
+          count=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&branch=main&status=success" --jq '.total_count')
+          if ! [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "이 커밋($SHA)에 성공한 main push CI가 없어 배포를 중단합니다. CI가 끝난 뒤 다시 실행하세요." >&2
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
