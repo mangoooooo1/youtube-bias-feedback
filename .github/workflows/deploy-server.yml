@@ -24,11 +24,14 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-      # 서버 주소와 게시 확장 ID는 저장소에 두지 않는다. 틀리면 CORS·헬스체크가 깨지므로 서버를 건드리기 전에 멈춘다
+      # 서버 주소와 게시 확장 ID는 저장소에 두지 않는다. 틀리면 CORS·헬스체크가 깨지므로 서버를 건드리기 전에 멈춘다.
+      # DB 키와 토큰 비밀값은 비면 서버가 기동하지 않으므로, rsync로 서버 파일을 바꾸기 전에 여기서 본다
       - name: Check required secrets
         env:
           SERVER_URL: ${{ secrets.SERVER_URL }}
           EXTENSION_ID: ${{ secrets.EXTENSION_ID }}
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
+          PARTICIPANT_TOKEN_SECRET: ${{ secrets.PARTICIPANT_TOKEN_SECRET }}
         run: |
           case "$SERVER_URL" in
             https://*) ;;
@@ -36,6 +39,14 @@ jobs:
           esac
           if ! [[ "$EXTENSION_ID" =~ ^[a-p]{32}$ ]]; then
             echo "EXTENSION_ID secret이 비었거나 확장 ID 형식(a~p 32자)이 아니라 배포를 중단합니다." >&2
+            exit 1
+          fi
+          if [ -z "$DB_ENCRYPTION_KEY" ]; then
+            echo "DB_ENCRYPTION_KEY secret이 비어 있어 배포를 중단합니다." >&2
+            exit 1
+          fi
+          if [ -z "$PARTICIPANT_TOKEN_SECRET" ]; then
+            echo "PARTICIPANT_TOKEN_SECRET secret이 비어 있어 배포를 중단합니다." >&2
             exit 1
           fi
 
@@ -72,10 +83,6 @@ jobs:
             cd ~/youtube-bias-feedback
             rm -rf server/test extension docs .github .git
             pnpm install --prod
-            if [ -z "${{ secrets.DB_ENCRYPTION_KEY }}" ]; then
-              echo "DB_ENCRYPTION_KEY secret이 비어 있어 배포를 중단합니다." >&2
-              exit 1
-            fi
             echo "PORT=3000" > server/.env
             echo "NODE_ENV=production" >> server/.env
             echo "DB_ENCRYPTION_KEY=${{ secrets.DB_ENCRYPTION_KEY }}" >> server/.env
