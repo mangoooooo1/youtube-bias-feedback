@@ -69,6 +69,11 @@ jobs:
         if: always()
         run: node scripts/coverage-summary.js >> "$GITHUB_STEP_SUMMARY"
 
+      # 커버리지 줄 매핑 오류를 감시한다. 기준값보다 많으면 경고만 내고 실패시키지 않는다
+      - name: Check coverage line mapping
+        if: always()
+        run: node scripts/coverage-mapping-check.js
+
   # 연구 분석용 Python 포팅(metrics.py)이 프로덕션 JS 계산과 일치하는지 검증한다
   research:
     runs-on: ubuntu-latest

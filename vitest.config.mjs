@@ -1,14 +1,57 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig, coverageConfigDefaults } from "vitest/config";
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+// server/ 아래 소스 파일인지(테스트·node_modules 제외)
+function isServerSource(id) {
+  const rel = path.relative(ROOT, id.split("?")[0]).split(path.sep).join("/");
+  return (
+    rel.startsWith("server/") &&
+    !rel.startsWith("server/test/") &&
+    !rel.startsWith("server/node_modules/")
+  );
+}
+
+// 확장 테스트는 서버 파일을 require(Node)로만 부른다. Vite가 읽지 못하게 막으면 coverage-v8이
+// 원본을 그대로 읽어, 서버 프로젝트와 같은 기준으로 줄을 맞춘다(막지 않으면 두 결과가 중복 합산된다).
+const nodeOnlyServerSource = {
+  name: "node-only-server-source",
+  enforce: "pre",
+  load(id) {
+    if (isServerSource(id)) {
+      throw new Error(`확장 테스트는 서버 파일을 require로만 부른다: ${id}`);
+    }
+  },
+};
 
 export default defineConfig({
   test: {
     environment: "node",
-    include: ["extension/test/**/*.test.js", "server/test/**/*.test.js"],
     // SQLCipher DB는 열 때마다 키 유도로 약 160ms가 든다. 병렬 실행 때 겹치면 기본 5초를 넘겨 무작위로 실패해 늘린다
     testTimeout: 20000,
-    // 서버 CJS를 import(vite 변환)와 require(Node)로 섞어 불러오면 커버리지 병합이 깨져 Node 경로로 통일한다.
-    // 한계: Node 경로는 일부 파일(dogstatsd, llm-metrics)에서 줄·분기 매핑이 몇 줄 밀린다.
-    server: { deps: { external: [/[\\/]server[\\/](?!test[\\/])/] } },
+    // 서버 테스트는 Vite 변환 없이 Node가 직접 실행해 커버리지가 원본 기준으로 줄을 센다.
+    // 확장 테스트는 vi.resetModules가 필요해 Vite 실행을 유지한다. coverage는 여기 한 곳에서 둘을 합친다.
+    projects: [
+      {
+        extends: true,
+        plugins: [nodeOnlyServerSource],
+        test: {
+          name: "extension",
+          include: ["extension/test/**/*.test.js"],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "server",
+          include: ["server/test/**/*.test.js"],
+          // 이 설정에서는 vi.resetModules·vi.mock을 쓸 수 없다(모킹 훅도 끈다)
+          experimental: { viteModuleRunner: false, nodeLoader: false },
+        },
+      },
+    ],
     coverage: {
       provider: "v8",
       all: true,
@@ -27,7 +70,8 @@ export default defineConfig({
         "server/scripts/compute-feedback-engagement-correlation.js",
         "server/scripts/select-interview-candidates.js",
       ],
-      reporter: ["text", "json-summary", "html"],
+      // json(coverage-final.json)은 줄 매핑 점검(scripts/coverage-mapping-check.js)이 읽는다
+      reporter: ["text", "json-summary", "json", "html"],
       // 실측치보다 2%p 낮게(소수점 버림) 잡은 회귀 방지용 바닥선. 전역은 2026-10-19 실측(88.67/86.92/89.23/89.35) 기준.
       // 로컬·CI 수치는 .gitattributes(eol=lf) 적용 후 같다. 폴더·파일별 값은 그 범위 파일들을 합친 수치로 검사한다.
       // "이 정도는 유지하자"는 최소선이지 목표치가 아니다. 값을 낮추는 수정은 지양.
