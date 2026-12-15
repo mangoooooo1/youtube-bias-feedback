@@ -76,8 +76,12 @@ function findMappingErrors(final) {
 }
 
 if (!fs.existsSync(finalPath)) {
-  // 테스트가 중간에 멈춰 리포트가 없어도 이 단계 때문에 CI가 실패하지 않게 한다
-  console.log(`커버리지 상세 파일이 없습니다: ${finalPath}`);
+  // 테스트가 실패하면 vitest가 리포트를 만들지 않는다. 이때도 CI를 실패시키지 않고, 건너뛴 사실을 요약에 남긴다
+  report([
+    "## 커버리지 줄 매핑 점검",
+    "",
+    `커버리지 상세 파일이 없어 점검을 건너뜁니다: ${finalPath}`,
+  ]);
   process.exit(0);
 }
 
