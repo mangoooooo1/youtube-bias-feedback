@@ -134,6 +134,23 @@ youtube-bias-feedback/
 - **YouTube Data API v3**: [Google Cloud Console](https://console.cloud.google.com/) → API 및 서비스 → 사용 설정
 - **Gemini API**: [Google AI Studio](https://aistudio.google.com/) → API 키 발급
 
+---
+
+## 서버 배포
+
+`main`에 push되어 CI가 통과하면 `.github/workflows/deploy-server.yml`이 서버에 배포합니다.
+배포는 서버의 `server/.env`를 GitHub Secret 값으로 매번 새로 씁니다.
+Secret은 저장소 **Settings → Secrets and variables → Actions**에 등록합니다.
+
+| Secret                                           | 비었을 때                                                                                    |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `SERVER_URL`, `EXTENSION_ID`                     | 서버 파일을 바꾸기 전에 배포가 멈춥니다(형식도 확인)                                         |
+| `DB_ENCRYPTION_KEY`, `PARTICIPANT_TOKEN_SECRET`  | 서버 파일을 바꾸기 전에 배포가 멈춥니다. 서버도 이 값 없이 운영 설정으로는 기동하지 않습니다 |
+| `SSH_PRIVATE_KEY`, `SERVER_HOST`                 | 서버 접속 단계가 실패해 멈춥니다                                                             |
+| 그 밖의 Secret(API 키, Healthchecks ping URL 등) | 배포는 진행되지만 그 기능이 동작하지 않습니다. 전체 목록은 워크플로 파일에 있습니다          |
+
+`PARTICIPANT_TOKEN_SECRET`을 다른 값으로 바꾸면 이미 발급한 참여자 토큰이 모두 무효가 됩니다.
+
 <p align="center">
   <img src="extension/assets/viewlens-logo.png" width="96" alt="ViewLens Logo" />
 </p>
