@@ -27,7 +27,8 @@ export default defineConfig({
         "server/scripts/compute-feedback-engagement-correlation.js",
         "server/scripts/select-interview-candidates.js",
       ],
-      reporter: ["text", "json-summary", "html"],
+      // json(coverage-final.json)은 줄 매핑 점검(scripts/coverage-mapping-check.js)이 읽는다
+      reporter: ["text", "json-summary", "json", "html"],
       // 실측치보다 2%p 낮게(소수점 버림) 잡은 회귀 방지용 바닥선. 전역은 2026-10-19 실측(88.67/86.92/89.23/89.35) 기준.
       // 로컬·CI 수치는 .gitattributes(eol=lf) 적용 후 같다. 폴더·파일별 값은 그 범위 파일들을 합친 수치로 검사한다.
       // "이 정도는 유지하자"는 최소선이지 목표치가 아니다. 값을 낮추는 수정은 지양.
