@@ -9,7 +9,8 @@
 //   VL-3F9Q,CON
 //   VL-8WRT,TEST-EXP   (연구자 확인용, 분석·감시에서 빠진다)
 //
-// - INSERT OR IGNORE 이므로 이미 있는 code는 무시된다(재실행 안전).
+// - 이미 같은 group으로 있는 code는 건너뛴다(재실행 안전).
+// 다른 group으로 있는 code가 하나라도 있으면 아무것도 등록하지 않고 멈춘다.
 // - 코드를 추가 발급하면 CSV에 덧붙여 다시 실행하면 된다.
 
 const fs = require("fs");
@@ -25,6 +26,12 @@ const CODE_PATTERN = /^[A-Z]{2,3}-[A-Z2-9]{4}$/;
 function invalidGroupError(where) {
   return new Error(
     `group은 ${CODE_GROUPS.join("/")}만 쓸 수 있어 아무것도 등록하지 않았습니다: ${where.join(", ")}`,
+  );
+}
+
+function groupConflictError(where) {
+  return new Error(
+    `이미 다른 group으로 등록된 code가 있어 아무것도 등록하지 않았습니다(몇 번째는 헤더·빈 줄을 뺀 순서): ${where.join(", ")}`,
   );
 }
 
@@ -87,7 +94,9 @@ function parseCodesCsv(text) {
 }
 
 /**
- * 명단을 issued_codes에 등록한다(대문자로 맞추고, 이미 있는 code는 건너뜀).
+ * 명단을 issued_codes에 등록한다(대문자로 맞추고, 이미 같은 group으로 있는 code는 건너뜀).
+ * 다른 group으로 있는 code가 하나라도 있으면 아무것도 넣지 않고 명단 위치를 담아 예외를 던진다.
+ * 등록된 group은 이미 참여자 집단이 됐을 수 있어 덮어쓰지 않는다. 코드 원본은 메시지에 넣지 않는다.
  * @param {import("better-sqlite3").Database} db
  * @param {string[][]} rows - parseCodesCsv 결과
  * @returns {{inserted: number, total: number}}
@@ -98,15 +107,27 @@ function seedCodes(db, rows) {
   if (invalid.length > 0) {
     throw invalidGroupError(invalid.map(([, group]) => group));
   }
+  const findGroup = db.prepare(
+    "SELECT group_code FROM issued_codes WHERE code = ?",
+  );
   const stmt = db.prepare(
-    "INSERT OR IGNORE INTO issued_codes (code, group_code) VALUES (?, ?)",
+    "INSERT INTO issued_codes (code, group_code) VALUES (?, ?)",
   );
   const insertMany = db.transaction((rows) => {
     let inserted = 0;
-    for (const [code, group] of rows) {
-      const info = stmt.run(code.toUpperCase(), group.toUpperCase());
-      inserted += info.changes;
-    }
+    const conflicts = [];
+    rows.forEach(([code, group], index) => {
+      const existing = findGroup.get(code.toUpperCase());
+      if (!existing) {
+        inserted += stmt.run(code.toUpperCase(), group.toUpperCase()).changes;
+      } else if (existing.group_code.toUpperCase() !== group.toUpperCase()) {
+        conflicts.push(
+          `명단 ${index + 1}번째 코드(기존 ${existing.group_code}, 명단 ${group.toUpperCase()})`,
+        );
+      }
+    });
+    // 던지면 트랜잭션이 되돌려져 앞서 넣은 줄도 남지 않는다
+    if (conflicts.length > 0) throw groupConflictError(conflicts);
     return inserted;
   });
 

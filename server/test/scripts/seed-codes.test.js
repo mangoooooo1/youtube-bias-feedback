@@ -133,7 +133,7 @@ describe("seedCodes", () => {
     seedCodes(db, [["VL-AAA2", "EXP"]]);
 
     const result = seedCodes(db, [
-      ["vl-aaa2", "CON"], // 같은 code(대소문자 무관)는 group이 달라도 덮지 않는다
+      ["vl-aaa2", "exp"], // 같은 code·group(대소문자 무관)은 다시 넣지 않는다
       ["VL-BBB3", "CON"],
     ]);
 
@@ -142,6 +142,66 @@ describe("seedCodes", () => {
       { code: "VL-AAA2", group_code: "EXP" },
       { code: "VL-BBB3", group_code: "CON" },
     ]);
+  });
+});
+
+// 등록된 code의 group은 이미 참여자 집단이 됐을 수 있어(participants-store.js) 덮지도 무시하지도 않는다
+describe("seedCodes — 이미 다른 group으로 등록된 code", () => {
+  it("하나라도 있으면 같은 명단의 새 code도 등록하지 않고 기존 행도 그대로 둔다", () => {
+    seedCodes(db, [
+      ["VL-AAA2", "EXP"],
+      ["VL-CCC4", "CON"],
+    ]);
+
+    expect(() =>
+      seedCodes(db, [
+        ["VL-BBB3", "CON"],
+        ["vl-aaa2", "con"],
+      ]),
+    ).toThrow("이미 다른 group으로 등록된 code가 있어 아무것도 등록하지");
+    expect(issued()).toEqual([
+      { code: "VL-AAA2", group_code: "EXP" },
+      { code: "VL-CCC4", group_code: "CON" },
+    ]);
+  });
+
+  it("명단에서 몇 번째 code인지와 기존·명단 group을 모두 알리고 코드는 메시지에 넣지 않는다", () => {
+    seedCodes(db, [
+      ["VL-AAA2", "EXP"],
+      ["VL-CCC4", "CON"],
+    ]);
+    const rows = [
+      ["VL-BBB3", "CON"],
+      ["VL-AAA2", "con"],
+      ["VL-DDD5", "EXP"],
+      ["VL-CCC4", "EXP"],
+    ];
+
+    expect(() => seedCodes(db, rows)).toThrow(
+      "명단 2번째 코드(기존 EXP, 명단 CON), 명단 4번째 코드(기존 CON, 명단 EXP)",
+    );
+    expect(() => seedCodes(db, rows)).not.toThrow("VL-AAA2");
+    expect(() => seedCodes(db, rows)).not.toThrow("VL-CCC4");
+  });
+
+  it("연구자 확인용 TEST-EXP로 등록된 code를 EXP로 다시 넣어도 멈춘다", () => {
+    seedCodes(db, [["VL-AAA2", "TEST-EXP"]]);
+
+    expect(() => seedCodes(db, [["VL-AAA2", "EXP"]])).toThrow(
+      "명단 1번째 코드(기존 TEST-EXP, 명단 EXP)",
+    );
+    expect(issued()).toEqual([{ code: "VL-AAA2", group_code: "TEST-EXP" }]);
+  });
+
+  it("parseCodesCsv를 거치지 않고 같은 code가 다른 group으로 두 번 오면 아무것도 등록하지 않는다", () => {
+    expect(() =>
+      seedCodes(db, [
+        ["VL-AAA2", "EXP"],
+        ["VL-BBB3", "CON"],
+        ["vl-aaa2", "CON"],
+      ]),
+    ).toThrow("명단 3번째 코드(기존 EXP, 명단 CON)");
+    expect(issued()).toEqual([]);
   });
 });
 
