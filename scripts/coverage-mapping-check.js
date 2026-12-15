@@ -10,8 +10,8 @@ const ROOT = path.join(__dirname, "..");
 const finalPath =
   process.argv[2] || path.join(ROOT, "coverage", "coverage-final.json");
 
-// 서버를 Node 경로로 불러와 줄이 밀리는 파일 수(server/monitoring/llm-metrics.js)
-const BASELINE = 1;
+// 허용하는 파일 수. 서버 테스트를 Node가 직접 실행하도록 나눈 뒤로 0개다
+const BASELINE = 0;
 
 const EXPORTS_LINE = /^\s*module\.exports\s*=/;
 
