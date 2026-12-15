@@ -865,3 +865,118 @@ describe("팝업이 열린 채 저장소가 바뀔 때", () => {
     expect(root.querySelector('[data-tab="today"] span')).not.toBeNull();
   });
 });
+
+describe("다른 날짜에 가 있는 동안 피드백이 만들어질 때", () => {
+  const ANALYZING = "오늘 하루 전체 시청을 분석하고 있어요";
+  const firstSession = () => session("s1", { review: "첫 리뷰" });
+  // 백그라운드가 세션을 닫을 때 저장하는 순서: 세션 옮김(수집 표시 지움) → 영상 수 → 리뷰 캐시 → 응답 받은 세션
+  const sessionEndChanges = () => {
+    const pending = session("s2", {
+      categoryDistribution: undefined,
+      syncedToServer: false,
+    });
+    const newReview = { ...todayReview("새 리뷰"), reviewSessionId: "s2" };
+    return [
+      {
+        sessions: { newValue: [firstSession(), pending] },
+        currentSession: { newValue: null },
+        lastRecordedVideo: { newValue: null },
+      },
+      {
+        sessions: { newValue: [firstSession(), { ...pending, videoCount: 1 }] },
+      },
+      {
+        todayReviewsCache: {
+          newValue: { anonymousId: "anon-1", reviews: [newReview] },
+        },
+      },
+      {
+        sessions: {
+          newValue: [firstSession(), session("s2", { review: "새 리뷰" })],
+        },
+      },
+    ];
+  };
+
+  // 오늘 확인한 리뷰가 있고, 영상을 멈춘 지 2분 지나 피드백까지 남은 시간을 세는 중에 전날로 간다.
+  // 10분 넘게 진행해도 날짜가 바뀌지 않게 KST 정오로 고정한다
+  async function bootCountingDownThenGoBack() {
+    const now = Date.parse(`${TODAY()}T12:00:00+09:00`);
+    const p = await bootReady(
+      participant({
+        group: "EXP",
+        installDate: IN_PROGRESS(),
+        sessions: [firstSession()],
+        currentSession: { videoCount: 2 },
+        lastWatchedAt: new Date(now - 2 * 60 * 1000).toISOString(),
+      }),
+      {
+        now,
+        responses: {
+          "/api/today-reviews": {
+            data: [
+              {
+                ...todayReview("첫 리뷰"),
+                reviewSessionId: "s1",
+                reviewConfirmed: true,
+              },
+            ],
+          },
+        },
+      },
+    );
+    const { root } = p;
+    expect(root.querySelector("#vl-collecting-timer").textContent).toBe(
+      "8분 00초 뒤 피드백이 생성돼요.",
+    );
+    expect(root.textContent).toContain("첫 리뷰");
+
+    click(root, "#vl-date-prev");
+    expect(root.querySelector("#vl-collecting-count")).toBeNull();
+    expect(root.textContent).not.toContain("첫 리뷰");
+    // 남은 시간이 다 지나도록 전날에 머문다
+    vi.advanceTimersByTime(8 * 60 * 1000);
+    return p;
+  }
+
+  const expectNewReviewShown = (root) => {
+    expect(root.querySelector("#vl-collecting-count")).toBeNull();
+    expect(root.textContent).toContain("새 리뷰");
+    expect(root.textContent).not.toContain("첫 리뷰");
+    expect(root.querySelector("#vl-feedback-confirm-btn")).not.toBeNull();
+  };
+
+  it("전날에 있는 동안 세션이 끝나 리뷰가 오면, 오늘로 돌아왔을 때 팝업을 다시 열지 않아도 새 리뷰를 가린 채 보여 준다", async () => {
+    const { root, emitChange } = await bootCountingDownThenGoBack();
+
+    for (const changes of sessionEndChanges()) await emitChange(changes);
+    vi.advanceTimersByTime(1000);
+    await settle();
+    click(root, "#vl-date-next");
+
+    expectNewReviewShown(root);
+  });
+
+  it("수집 표시를 내리는 1초 갱신이 저장 사이에 끼고 오늘과 전날을 다시 오가도, 마지막에 오늘로 돌아오면 새 리뷰를 보여 준다", async () => {
+    const { root, emitChange } = await bootCountingDownThenGoBack();
+    const [moved, counted, cache, synced] = sessionEndChanges();
+
+    await emitChange(moved);
+    await emitChange(counted);
+    vi.advanceTimersByTime(1000);
+    // 서버 응답 전에 오늘로 와 보면 분석 중이다
+    click(root, "#vl-date-next");
+    expect(root.querySelector("#vl-collecting-count")).toBeNull();
+    expect(root.textContent).toContain(ANALYZING);
+
+    click(root, "#vl-date-prev");
+    await emitChange(cache);
+    await emitChange(synced);
+    vi.advanceTimersByTime(1000);
+    await settle();
+    click(root, "#vl-date-next");
+
+    expectNewReviewShown(root);
+    expect(root.textContent).not.toContain(ANALYZING);
+  });
+});
