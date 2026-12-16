@@ -3072,12 +3072,18 @@ describe("참여자 등록 게이트 — 팝업을 열지 않아도 알람이 �
 
   it("SERVER_URL 미설정 환경에서는 실패를 기록하지 않는다", async () => {
     vi.resetModules();
-    vi.doMock("../config.js", () => ({ SERVER_URL: "YOUR_SERVER_URL_HERE" }));
+    // CI의 placeholder config.js는 이 목과 값이 같아 목이 빠져도 통과하므로, 목이 쓰였는지 따로 본다
+    let mockUsed = false;
+    vi.doMock("../config.js", () => {
+      mockUsed = true;
+      return { SERVER_URL: "YOUR_SERVER_URL_HERE" };
+    });
     try {
       global.chrome = createChromeMock();
       await global.chrome.storage.local.set(BASE);
       global.fetch = respond(200);
       const mod = await import("../background.js");
+      expect(mockUsed).toBe(true);
 
       await mod.ensureParticipantSynced();
 
