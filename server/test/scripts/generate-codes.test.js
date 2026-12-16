@@ -7,6 +7,7 @@ import {
   generateCodes,
   toCsv,
   writeCodesFile,
+  checkOutPath,
   parseArgs,
   CODE_CHARS,
   CODE_SPACE,
@@ -202,13 +203,11 @@ describe("parseArgs", () => {
     expect(() => parseArgs(argv)).toThrow();
   });
 
-  it("--out을 주면 그 경로를 절대 경로로 쓰고, 없으면 server/codes.csv에 쓴다", () => {
+  it("--out을 주면 그 경로를 절대 경로로 쓰고, 없으면 기본 경로 없이 비워 둔다", () => {
     expect(
       parseArgs(["--exp", "1", "--con", "1", "--out", "custom/list.csv"]).out,
     ).toBe(path.resolve("custom/list.csv"));
-    expect(parseArgs(["--exp", "1", "--con", "1"]).out).toBe(
-      path.join(__dirname, "../../codes.csv"),
-    );
+    expect(parseArgs(["--exp", "1", "--con", "1"]).out).toBeNull();
   });
 
   it("마지막 옵션의 값이 없으면 어떤 옵션인지 알려준다", () => {
@@ -225,5 +224,75 @@ describe("parseArgs", () => {
 
   it("알 수 없는 옵션은 값 검사보다 먼저 알려준다", () => {
     expect(() => parseArgs(["--grp"])).toThrow("알 수 없는 인자: --grp");
+  });
+});
+
+describe("checkOutPath", () => {
+  let root;
+  afterEach(() => {
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+    root = undefined;
+  });
+
+  // 임시 폴더에 가짜 저장소와 그 밖 폴더를 만든다
+  function makeDirs() {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "codes-out-"));
+    const repo = path.join(root, "repo");
+    const outside = path.join(root, "outside");
+    fs.mkdirSync(path.join(repo, "server"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "..data"));
+    fs.mkdirSync(outside);
+    return { repo, outside };
+  }
+
+  it("--out이 없으면 기본 경로에 쓰지 않고 멈춘다", () => {
+    expect(() => checkOutPath(null)).toThrow(
+      "--out으로 저장소 밖 출력 경로를 지정하세요",
+    );
+  });
+
+  it.each([
+    ["저장소 맨 위", []],
+    ["저장소 안 폴더", ["server"]],
+    ["이름이 ..로 시작하는 저장소 안 폴더", ["..data"]],
+  ])("%s에는 쓰지 않는다", (_label, parts) => {
+    const { repo } = makeDirs();
+
+    expect(() =>
+      checkOutPath(path.join(repo, ...parts, "codes.csv"), repo),
+    ).toThrow("저장소 안에는 쓰지 않습니다");
+  });
+
+  it("저장소 안을 가리키는 연결 폴더를 거쳐도 쓰지 않는다", () => {
+    const { repo, outside } = makeDirs();
+    const link = path.join(outside, "link");
+    fs.symlinkSync(path.join(repo, "server"), link, "junction");
+
+    expect(() => checkOutPath(path.join(link, "codes.csv"), repo)).toThrow(
+      "저장소 안에는 쓰지 않습니다",
+    );
+  });
+
+  it("저장소 밖 폴더는 받는다", () => {
+    const { repo, outside } = makeDirs();
+
+    expect(() =>
+      checkOutPath(path.join(outside, "codes.csv"), repo),
+    ).not.toThrow();
+  });
+
+  it("출력 폴더가 없으면 멈춘다", () => {
+    const { repo, outside } = makeDirs();
+    const missing = path.join(outside, "missing");
+
+    expect(() => checkOutPath(path.join(missing, "codes.csv"), repo)).toThrow(
+      `출력 폴더가 없습니다: ${missing}`,
+    );
+  });
+
+  it("실제 저장소의 옛 기본 경로(server/codes.csv)도 거부한다", () => {
+    expect(() => checkOutPath(path.join(__dirname, "../../codes.csv"))).toThrow(
+      "저장소 안에는 쓰지 않습니다",
+    );
   });
 });
