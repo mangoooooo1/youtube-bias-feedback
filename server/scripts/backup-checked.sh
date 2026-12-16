@@ -62,8 +62,14 @@ if [ -z "$PING_URL" ]; then
 elif [ "$OK" = true ]; then
   curl -fsS -m 10 --retry 3 "$PING_URL" -o /dev/null
 else
-  # 실패 로그 본문을 함께 보내 Healthchecks.io에서 원인을 바로 확인할 수 있게 한다.
-  curl -fsS -m 10 --retry 3 --data-binary "$OUTPUT" "$PING_URL/fail" -o /dev/null
+  # 알림에는 실패 단계만 고정 문구로 보낸다. 출력에는 백업 경로·접속 대상·SSH 오류가
+  # 섞일 수 있어, 원문은 위 echo로 크론 로그(backup.log)에만 남긴다.
+  if [ "$STATUS" -ne 0 ]; then
+    SUMMARY="백업 실패(종료 코드 $STATUS) — 원문은 서버 backup.log"
+  else
+    SUMMARY="오프사이트 전송 실패(로컬 백업은 정상) — 원문은 서버 backup.log"
+  fi
+  curl -fsS -m 10 --retry 3 --data-binary "$SUMMARY" "$PING_URL/fail" -o /dev/null
 fi
 
 exit "$STATUS"
