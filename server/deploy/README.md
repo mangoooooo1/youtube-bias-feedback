@@ -15,7 +15,7 @@
 | 파일                     | 서버 위치                                                       | 적용                                                                                            |
 | ------------------------ | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `ecosystem.config.cjs`   | PM2 프로세스 목록                                               | 처음 한 번 `pm2 start ~/youtube-bias-feedback/server/deploy/ecosystem.config.cjs` 뒤 `pm2 save` |
-| `crontab.example`        | `ubuntu` 사용자 crontab                                         | `crontab -e`로 넣고 `<일정>`을 채운다                                                           |
+| `crontab.example`        | `ubuntu` 사용자 crontab                                         | `mkdir -p ~/db-backups` 뒤 `crontab -e`로 넣고 `<일정>`을 채운다                                |
 | `nginx.conf.example`     | `/etc/nginx/sites-available/` 아래 파일과 `sites-enabled/` 링크 | `example.com`을 도메인으로 바꾼 뒤 `sudo nginx -t && sudo systemctl reload nginx`               |
 | `datadog-agent-pm2.yaml` | `/etc/datadog-agent/conf.d/pm2.d/conf.yaml`                     | `sudo systemctl restart datadog-agent`                                                          |
 
@@ -24,6 +24,7 @@
 - **PM2:** 배포는 `pm2 restart youtube-bias-server`만 하므로 처음 등록한 실행 방식이 계속 쓰인다. 요청 제한 횟수와 오늘 리뷰 큐가 프로세스 메모리에 있어 fork 모드 하나로 둔다. 클러스터 모드로 등록하면 서버가 기동 검사(`server/startup-check.js`)에서 멈춘다. 재부팅 뒤에도 뜨게 하려면 `pm2 startup`이 출력하는 명령을 한 번 실행한다.
 - **PM2 로그 정리:** `pm2 install pm2-logrotate` 뒤 `pm2 set pm2-logrotate:max_size 10M`, `pm2 set pm2-logrotate:retain 30`, `pm2 set pm2-logrotate:compress false`를 실행한다. `retain`은 날짜 수가 아니라 파일 수다.
 - **Node:** Node 24를 nvm으로 설치하고 PM2·pnpm·래퍼 스크립트(`server/scripts/*-checked.sh`)가 그 node를 쓴다. crontab의 `node` 줄은 cron의 PATH에 있는 시스템 node(`/usr/bin/node`)를 부르므로 같은 주 버전으로 맞춘다.
+- **crontab 로그 폴더:** 백업 두 줄은 `~/db-backups/backup.log`에 쓴다. 이 폴더가 없으면 cron이 로그 파일을 열지 못해 백업 래퍼(`server/scripts/backup-checked.sh`)를 실행하지 않고, 래퍼가 보내는 Healthchecks 핑도 가지 않아 Check 유예 시간이 지난 뒤에야 알림이 온다. 폴더는 `server/scripts/backup-db.js`가 실행돼야 생기므로 crontab을 넣기 전에 `mkdir -p ~/db-backups`로 만든다. 나머지 줄은 홈 폴더에 바로 쓴다.
 - **nginx와 인증서:** 새 서버에는 인증서가 없으므로 `listen 443 ssl;`부터 `ssl_dhparam`까지 다섯 줄과 두 번째 `server` 블록을 빼고 `listen 80;`을 넣어 띄운 뒤 `sudo certbot --nginx -d <도메인>`을 실행한다. Certbot이 뺀 줄을 다시 넣는다. 자동 갱신은 certbot 패키지의 `certbot.timer`가 맡는다.
 - **요청 제한:** 앱은 `127.0.0.1:3000`만 열고, nginx가 붙이는 `X-Real-IP`로 요청한 곳을 구분한다(`server/middleware/rateLimiter.js`).
 - **Datadog 로그:** 두 로그 파일에서 참여 코드, 익명 ID, 경로 속 ID를 가린 뒤 보낸다. 로그 수집을 새로 설정하면서 이 규칙을 빼면 참여 코드가 그대로 나가므로 이 파일을 그대로 쓴다. 로그 파일 이름은 fork 모드 이름이라 클러스터 모드에서는 수집되지 않는다. Agent의 API 키는 이 파일이 아니라 Agent 기본 설정에 있다.
