@@ -42,7 +42,11 @@ const {
   FEEDBACK_GROUPS,
   CONTROL_GROUPS,
 } = require("../routes/today-reviews-query");
-const { pingSuccess, pingFail } = require("../monitoring/healthchecks-ping");
+const {
+  pingSuccess,
+  pingFail,
+  summarizeError,
+} = require("../monitoring/healthchecks-ping");
 const { createDogStatsd } = require("../monitoring/dogstatsd");
 
 const PING_ENV_VAR = "FEEDBACK_EXPOSURE_PING_URL";
@@ -338,7 +342,7 @@ async function main() {
   try {
     result = run(db);
   } catch (err) {
-    await pingFail(PING_ENV_VAR, `실행 실패: ${err.message}`);
+    await pingFail(PING_ENV_VAR, `실행 실패: ${summarizeError(err)}`);
     throw err;
   } finally {
     db.close();

@@ -129,6 +129,21 @@ describe("main — 헬스 판정과 ping 전송 조합", () => {
     expect(process.exitCode).toBe(prevExitCode);
   });
 
+  it("헬스 요청 예외가 여러 줄이어도 알림에는 첫 줄만 보낸다", async () => {
+    fetchMock = vi.fn(async (url) => {
+      if (url === HEALTH_URL) {
+        throw new Error("connect ECONNREFUSED\n    at TCPConnectWrap");
+      }
+      return { ok: true, status: 200 };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await main();
+
+    const [, opts] = fetchMock.mock.calls[1];
+    expect(opts.body).toBe("헬스체크 실패: connect ECONNREFUSED");
+  });
+
   it("ping 전송 자체가 실패하면 exitCode=1로 끝낸다", async () => {
     stubFetch({ pingStatus: null });
 

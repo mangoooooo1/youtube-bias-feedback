@@ -1,0 +1,15 @@
+# 연구 서버 ubuntu 사용자 crontab 사본(2026-12-17 서버와 대조). 사용법은 같은 폴더 README.md.
+# 일정 칸은 공개하지 않아 <일정>으로 두었다. 실제 일정은 Healthchecks Check 일정과 같게 채운다.
+# 서버 시간대는 Asia/Seoul이다. 핑 주소는 여기 적지 않고 각 스크립트가 server/.env에서 읽는다.
+<일정> bash /home/ubuntu/youtube-bias-feedback/server/scripts/period-reviews-checked.sh >> /home/ubuntu/period-reviews.log 2>&1
+<일정> bash /home/ubuntu/youtube-bias-feedback/server/scripts/backup-checked.sh night >> /home/ubuntu/db-backups/backup.log 2>&1
+<일정> bash /home/ubuntu/youtube-bias-feedback/server/scripts/backup-checked.sh morning >> /home/ubuntu/db-backups/backup.log 2>&1
+<일정> cd /home/ubuntu/youtube-bias-feedback && node server/monitoring/server-health-check.js >> /home/ubuntu/monitoring.log 2>&1
+<일정> cd /home/ubuntu/youtube-bias-feedback && node server/monitoring/error-monitor.js >> /home/ubuntu/monitoring.log 2>&1
+<일정> cd /home/ubuntu/youtube-bias-feedback && node server/monitoring/research-pipeline-monitor.js >> /home/ubuntu/monitoring.log 2>&1
+<일정> bash /home/ubuntu/youtube-bias-feedback/server/scripts/today-reviews-checked.sh >> /home/ubuntu/today-reviews.log 2>&1
+<일정> cd /home/ubuntu/youtube-bias-feedback && node server/scripts/participant-silence-report.js >> /home/ubuntu/monitoring.log 2>&1
+<일정> cd /home/ubuntu/youtube-bias-feedback && node server/scripts/data-integrity-report.js >> /home/ubuntu/monitoring.log 2>&1
+<일정> cd /home/ubuntu/youtube-bias-feedback && node server/scripts/feedback-exposure-report.js >> /home/ubuntu/monitoring.log 2>&1
+<일정> cd /home/ubuntu/youtube-bias-feedback && node server/scripts/research-ops-metrics.js >> /home/ubuntu/monitoring.log 2>&1
+<일정> bash /home/ubuntu/youtube-bias-feedback/server/scripts/refill-video-metadata-checked.sh >> /home/ubuntu/refill-video-metadata.log 2>&1

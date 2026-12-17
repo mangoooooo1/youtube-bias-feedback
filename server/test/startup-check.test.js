@@ -53,4 +53,23 @@ describe("findStartupProblems — 기동 전 환경 값 검사", () => {
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain("NODE_ENV가 비어 있습니다");
   });
+
+  it("환경 값이 모두 맞아도 cluster 워커로 실행되면 fork 모드로 띄우라는 문제 하나를 돌려준다", () => {
+    const problems = findStartupProblems(
+      { NODE_ENV: "production", PARTICIPANT_TOKEN_SECRET: "secret" },
+      { isClusterWorker: true },
+    );
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("클러스터 모드");
+    expect(problems[0]).toContain("fork 모드 프로세스 하나");
+  });
+
+  it("cluster 워커이면서 NODE_ENV도 비면 두 문제를 함께 돌려준다", () => {
+    const problems = findStartupProblems({}, { isClusterWorker: true });
+
+    expect(problems).toHaveLength(2);
+    expect(problems[0]).toContain("NODE_ENV가 비어 있습니다");
+    expect(problems[1]).toContain("클러스터 모드");
+  });
 });

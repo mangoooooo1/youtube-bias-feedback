@@ -158,6 +158,7 @@ function readNewText(filePath, cursor = {}, fsImpl = fs) {
         cursor: { inode: null, offset: 0 },
         ok: false,
         reason: `파일 없음: ${filePath}`,
+        code: "ENOENT",
       };
     }
     stat = fsImpl.statSync(filePath);
@@ -167,6 +168,7 @@ function readNewText(filePath, cursor = {}, fsImpl = fs) {
       cursor: { inode: null, offset: 0 },
       ok: false,
       reason: err.message,
+      code: err.code ?? err.name,
     };
   }
 
@@ -199,7 +201,13 @@ function readNewText(filePath, cursor = {}, fsImpl = fs) {
     }
   } catch (err) {
     // 권한 문제 등으로 열기/읽기 자체가 실패한 경우 — 커서는 건드리지 않고 실패로 보고한다.
-    return { text: "", cursor, ok: false, reason: err.message };
+    return {
+      text: "",
+      cursor,
+      ok: false,
+      reason: err.message,
+      code: err.code ?? err.name,
+    };
   }
 }
 
@@ -269,14 +277,12 @@ async function main() {
   }
 
   const state = readState(STATE_NAME, { cursor: {}, fingerprints: {} });
-  const { text, cursor, ok, reason } = readNewText(logPath, state.cursor);
+  const { text, cursor, ok, reason, code } = readNewText(logPath, state.cursor);
 
   if (!ok) {
     // 커서는 갱신하지 않는다 — 경로가 고쳐지면 다음 실행이 정상적으로 이어받아야 한다.
-    await pingFail(
-      PING_ENV_VAR,
-      `ERROR_LOG_PATH를 읽을 수 없습니다(${logPath}): ${reason}`,
-    );
+    // 알림에는 오류 코드만, 경로와 원문은 아래 크론 로그에만 남긴다
+    await pingFail(PING_ENV_VAR, `ERROR_LOG_PATH를 읽을 수 없습니다(${code})`);
     console.error(`[error-monitor] 로그 읽기 실패(${logPath}):`, reason);
     process.exitCode = 1;
     return;

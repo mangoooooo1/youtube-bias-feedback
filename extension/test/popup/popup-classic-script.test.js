@@ -71,6 +71,18 @@ describe("팝업 classic script 실행 — 테스트를 위한 window 노출이 
   });
 });
 
+// Studio는 배포 zip에서 빠지는 studio 폴더에만 둔다. 팝업 파일로 다시 들어오면 여기서 실패한다
+describe("팝업 배포 파일에는 Studio(디자인 미리보기)가 없다", () => {
+  it("popup.html 순서대로 실행한 전역에 Studio는 없고 ViewLensPopup은 있다", () => {
+    const context = createPopupLikeContext();
+    for (const f of POPUP_SCRIPTS) {
+      vm.runInContext(read(f), context, { filename: f });
+    }
+    expect(vm.runInContext("typeof Studio", context)).toBe("undefined");
+    expect(vm.runInContext("typeof ViewLensPopup", context)).toBe("function");
+  });
+});
+
 // 테스트(Vitest)는 파일마다 따로 모듈로 불러와 최상위 선언을 공유하지 않는다. 다른 파일이
 // 이름만으로 쓰는 함수는 window(=전역 객체)에 노출돼 있어야 이어진다 — 노출이 빠지면 여기서 실패한다.
 describe("팝업 파일을 테스트처럼 따로 불러와도 파일 간 이름 참조가 이어진다", () => {

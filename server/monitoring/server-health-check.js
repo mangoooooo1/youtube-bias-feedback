@@ -14,7 +14,7 @@ const path = require("path");
 
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
-const { pingSuccess, pingFail } = require("./healthchecks-ping");
+const { pingSuccess, pingFail, oneLine } = require("./healthchecks-ping");
 
 const DEFAULT_TIMEOUT_MS = 10000;
 const PING_ENV_VAR = "SERVER_HEALTH_PING_URL";
@@ -48,7 +48,7 @@ async function main() {
   const result = await checkHealth();
   const pingResult = result.ok
     ? await pingSuccess(PING_ENV_VAR)
-    : await pingFail(PING_ENV_VAR, `헬스체크 실패: ${result.reason}`);
+    : await pingFail(PING_ENV_VAR, `헬스체크 실패: ${oneLine(result.reason)}`);
 
   if (result.ok) {
     console.log("[server-health] 정상");

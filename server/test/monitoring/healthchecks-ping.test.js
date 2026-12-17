@@ -4,6 +4,8 @@ import {
   pingSuccess,
   pingFail,
   shouldPersistState,
+  oneLine,
+  summarizeError,
 } from "../../monitoring/healthchecks-ping.js";
 
 describe("pingSuccess/pingFail — 환경변수 누락", () => {
@@ -236,6 +238,69 @@ describe("주소당 연결 대기 시간", () => {
     await pingSuccess("PING_URL", { env, fetchImpl });
 
     expect(net.getDefaultAutoSelectFamilyAttemptTimeout()).toBe(5000);
+  });
+});
+
+describe("oneLine·summarizeError — 실패 알림에는 오류 종류와 첫 줄만", () => {
+  it("여러 줄이면 첫 줄만 남긴다", () => {
+    expect(oneLine("첫 줄\n    at stack (file.js:1:1)\r\n둘째")).toBe("첫 줄");
+  });
+
+  it("200자를 넘으면 200자에서 자르고 줄임표를 붙인다", () => {
+    expect(oneLine("가".repeat(250))).toBe(`${"가".repeat(200)}…`);
+    expect(oneLine("가".repeat(200))).toBe("가".repeat(200));
+  });
+
+  it("값이 없으면 빈 문자열이다", () => {
+    expect(oneLine(undefined)).toBe("");
+  });
+
+  it("코드가 있으면 '코드: 첫 줄'로 만든다", () => {
+    const err = Object.assign(new Error("database is locked\nmore"), {
+      code: "SQLITE_BUSY",
+    });
+
+    expect(summarizeError(err)).toBe("SQLITE_BUSY: database is locked");
+  });
+
+  it("코드가 없으면 오류 이름을 쓴다", () => {
+    expect(summarizeError(new TypeError("x is not a function"))).toBe(
+      "TypeError: x is not a function",
+    );
+  });
+
+  it("메시지가 이미 코드로 시작하면 코드를 겹쳐 쓰지 않는다", () => {
+    const err = Object.assign(
+      new Error("ENOENT: no such file or directory, open 'a.db'"),
+      { code: "ENOENT" },
+    );
+
+    expect(summarizeError(err)).toBe(
+      "ENOENT: no such file or directory, open 'a.db'",
+    );
+  });
+
+  it("Error가 아닌 값이 던져져도 한 줄로 만든다", () => {
+    expect(summarizeError("문자열 오류\n둘째 줄")).toBe("Error: 문자열 오류");
+    expect(summarizeError(Object.assign(new Error(""), { code: "E1" }))).toBe(
+      "E1",
+    );
+  });
+
+  it("긴 원문을 pingFail에 넘겨도 본문은 한 줄 요약뿐이다", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue({ ok: true });
+    const env = { PING_URL: "https://hc-ping.com/abc-123" };
+    const err = Object.assign(new Error(`${"x".repeat(300)}\nstack`), {
+      code: "E_LONG",
+    });
+
+    await pingFail("PING_URL", `실행 실패: ${summarizeError(err)}`, {
+      env,
+      fetchImpl,
+    });
+
+    const [, options] = fetchImpl.mock.calls[0];
+    expect(options.body).toBe(`실행 실패: E_LONG: ${"x".repeat(200)}…`);
   });
 });
 
