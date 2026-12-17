@@ -5,9 +5,10 @@
 /**
  * 기동을 멈춰야 하는 이유를 모은다. 비어 있으면 기동해도 된다.
  * @param {Record<string, string | undefined>} env
+ * @param {{isClusterWorker?: boolean}} [runtime] - cluster 워커로 실행됐는지
  * @returns {string[]}
  */
-function findStartupProblems(env) {
+function findStartupProblems(env, { isClusterWorker = false } = {}) {
   const problems = [];
   if (!env.NODE_ENV) {
     problems.push(
@@ -18,6 +19,12 @@ function findStartupProblems(env) {
   if (env.NODE_ENV === "production" && !env.PARTICIPANT_TOKEN_SECRET) {
     problems.push(
       "NODE_ENV=production인데 PARTICIPANT_TOKEN_SECRET이 비어 있어 참여자 토큰을 검사할 수 없습니다.",
+    );
+  }
+  // 요청 제한 횟수와 오늘 리뷰 큐가 프로세스 메모리에 있어 워커끼리 나뉜다
+  if (isClusterWorker) {
+    problems.push(
+      "PM2 클러스터 모드(cluster 워커)로 실행됐습니다. 요청 제한 횟수와 오늘 리뷰 큐가 프로세스 메모리에 있어 서버는 fork 모드 프로세스 하나로만 실행해야 합니다.",
     );
   }
   return problems;

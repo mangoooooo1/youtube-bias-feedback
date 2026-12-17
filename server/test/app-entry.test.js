@@ -36,12 +36,20 @@ function freePort() {
   });
 }
 
+// PM2 클러스터 모드처럼 app.js를 cluster 워커로 띄우고, 워커의 종료 코드로 끝나는 주 프로세스.
+// execArgv를 비우지 않으면 워커가 -e 코드를 물려받아 app.js 대신 그 코드를 다시 실행한다
+const CLUSTER_PRIMARY_ARGS = [
+  "-e",
+  'const cluster = require("node:cluster"); cluster.setupPrimary({ exec: process.argv[1], execArgv: [] }); cluster.fork().on("exit", (code) => process.exit(code ?? 1));',
+  APP_PATH,
+];
+
 // 작업 디렉터리를 빈 임시 폴더로 두어 dotenv가 개발자의 server/.env를 읽지 않게 하고,
 // 부모 프로세스의 환경 변수(운영 키·경로 등)도 넘기지 않는다.
-function startApp(env) {
+function startApp(env, args = [APP_PATH]) {
   workDir = fs.mkdtempSync(path.join(os.tmpdir(), "viewlens-app-entry-"));
   env = typeof env === "function" ? env(workDir) : env;
-  child = spawn(process.execPath, [APP_PATH], {
+  child = spawn(process.execPath, args, {
     cwd: workDir,
     env: {
       PATH: process.env.PATH,
@@ -213,6 +221,33 @@ describe("app.js 진입점", () => {
         expect(proc.output()).toContain(
           "DB_ENCRYPTION_KEY 환경변수가 필요합니다.",
         );
+      } finally {
+        await stopApp(proc);
+      }
+    },
+    BOOT_TIMEOUT_MS + 5000,
+  );
+
+  // 이 검사가 없으면 같은 설정으로 포트를 연다(첫 테스트와 같은 값)
+  it(
+    "cluster 워커로 띄우면 다른 값이 맞아도 포트를 열지 않고 기동 중단 줄을 출력하고 끝난다",
+    async () => {
+      const port = await freePort();
+      const proc = startApp(
+        (dir) => ({
+          DB_ENCRYPTION_KEY: "vitest-app-entry-only",
+          DB_PATH: path.join(dir, "app-entry.db"),
+          PORT: String(port),
+        }),
+        CLUSTER_PRIMARY_ARGS,
+      );
+
+      try {
+        await waitForExitOrListen(proc);
+
+        expect(proc.output()).not.toContain("Server running");
+        expect(child.exitCode).toBeGreaterThan(0);
+        expect(proc.output()).toMatch(/^\[Error\] 기동 중단: .*클러스터 모드/m);
       } finally {
         await stopApp(proc);
       }
