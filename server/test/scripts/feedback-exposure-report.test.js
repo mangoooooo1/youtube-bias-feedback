@@ -56,6 +56,7 @@ function createTestDb() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       eventId TEXT,
       anonymousId TEXT NOT NULL,
+      dwellMs INTEGER,
       tabTodayClicks INTEGER DEFAULT 0,
       tabWeekClicks INTEGER DEFAULT 0,
       todayFeedbackViewed INTEGER DEFAULT 0,
@@ -92,10 +93,11 @@ function insertSession(db, row) {
 
 function insertPopup(db, row) {
   db.prepare(
-    `INSERT INTO popup_events (eventId, anonymousId, tabTodayClicks, tabWeekClicks, todayFeedbackViewed, periodFeedbackViewed, pastDayReviewViews, openedAt, createdAt)
-     VALUES (@eventId, @anonymousId, @tabTodayClicks, @tabWeekClicks, @todayFeedbackViewed, @periodFeedbackViewed, @pastDayReviewViews, @openedAt, @createdAt)`,
+    `INSERT INTO popup_events (eventId, anonymousId, dwellMs, tabTodayClicks, tabWeekClicks, todayFeedbackViewed, periodFeedbackViewed, pastDayReviewViews, openedAt, createdAt)
+     VALUES (@eventId, @anonymousId, @dwellMs, @tabTodayClicks, @tabWeekClicks, @todayFeedbackViewed, @periodFeedbackViewed, @pastDayReviewViews, @openedAt, @createdAt)`,
   ).run({
     eventId: "p1",
+    dwellMs: null,
     tabTodayClicks: 0,
     tabWeekClicks: 0,
     todayFeedbackViewed: 0,
@@ -326,6 +328,122 @@ describe("자격 밖 피드백 탭 노출", () => {
     const result = runQuietly(db);
     expect(result.ineligibleTabViews.total).toBe(0);
     expect(result.unjudgedPopupViews.newRows[0].item).toBe("tabWeekClicks");
+  });
+});
+
+describe("팝업 판정 시각 — 닫은 시각(연 시각 + 체류 시간)의 자격", () => {
+  // 종료 코드 검증(VERIFIED 10:00:00) 39초 전에 연 팝업
+  const OPENED_BEFORE_VERIFIED = "2027-01-05T09:59:21+09:00";
+
+  it("대조군이 연 팝업 안에서 종료 코드를 통과하고 리뷰·탭을 봤으면 위반이 아니다", () => {
+    db = createTestDb();
+    insertParticipant(db, "con", "CON", VERIFIED);
+    // 108초 머물러 10:01:09에 닫았다
+    insertPopup(db, {
+      anonymousId: "con",
+      dwellMs: 108000,
+      todayFeedbackViewed: 1,
+      pastDayReviewViews: 1,
+      tabTodayClicks: 1,
+      tabWeekClicks: 1,
+      periodFeedbackViewed: 1,
+      openedAt: OPENED_BEFORE_VERIFIED,
+    });
+    const result = runQuietly(db);
+    expect(result.ineligiblePopupViews.total).toBe(0);
+    expect(result.ineligibleTabViews.total).toBe(0);
+  });
+
+  it("대조군이 종료 코드 검증 전에 닫은 팝업의 리뷰·탭은 위반이고, 시각은 연 시각으로 적는다", () => {
+    db = createTestDb();
+    insertParticipant(db, "con", "CON", VERIFIED);
+    // 09:58:00에 열어 60초 머물고 09:59:00에 닫았다
+    const openedAt = "2027-01-05T09:58:00+09:00";
+    insertPopup(db, {
+      anonymousId: "con",
+      dwellMs: 60000,
+      pastDayReviewViews: 1,
+      tabWeekClicks: 1,
+      openedAt,
+    });
+    const result = runQuietly(db);
+    expect(result.ineligiblePopupViews.newRows).toEqual([
+      expect.objectContaining({
+        item: "pastDayReviewViews",
+        atMs: Date.parse(openedAt),
+      }),
+    ]);
+    expect(result.ineligibleTabViews.newRows).toEqual([
+      expect.objectContaining({
+        item: "tabWeekClicks",
+        atMs: Date.parse(openedAt),
+      }),
+    ]);
+  });
+
+  it("닫은 시각이 코드 검증 시각과 같으면 자격이 있고, 1ms 이르면 없다", () => {
+    db = createTestDb();
+    insertParticipant(db, "con", "CON", VERIFIED);
+    for (const [eventId, dwellMs] of [
+      ["at", 60000],
+      ["before", 59999],
+    ]) {
+      insertPopup(db, {
+        eventId,
+        anonymousId: "con",
+        dwellMs,
+        tabTodayClicks: 1,
+        openedAt: "2027-01-05T09:59:00+09:00",
+      });
+    }
+    const { ineligibleTabViews } = runQuietly(db);
+    expect(ineligibleTabViews.newRows.map((r) => r.popupEventId)).toEqual([
+      "before",
+    ]);
+  });
+
+  it("체류 시간이 없는 팝업은 연 시각으로 판정해, 연 뒤에 코드를 통과했어도 위반으로 남긴다", () => {
+    db = createTestDb();
+    insertParticipant(db, "con", "CON", VERIFIED);
+    insertPopup(db, {
+      anonymousId: "con",
+      dwellMs: null,
+      tabWeekClicks: 1,
+      openedAt: OPENED_BEFORE_VERIFIED,
+    });
+    expect(runQuietly(db).ineligibleTabViews.total).toBe(1);
+  });
+
+  it("기준선 마지막 날 밤에 연 실험군 팝업이 자정을 넘겨 닫혔으면 그 안의 리뷰·탭은 위반이 아니다", () => {
+    db = createTestDb();
+    insertParticipant(db, "exp", "EXP");
+    // 23:59:00에 열어 2분 머물고, 피드백 기간 첫날 00:01:00에 닫았다
+    insertPopup(db, {
+      anonymousId: "exp",
+      dwellMs: 120000,
+      todayFeedbackViewed: 1,
+      tabTodayClicks: 1,
+      openedAt: `${kstDay(INSTALL, BASELINE_DAYS - 1)}T23:59:00+09:00`,
+    });
+    const result = runQuietly(db);
+    expect(result.ineligiblePopupViews.total).toBe(0);
+    expect(result.ineligibleTabViews.total).toBe(0);
+  });
+
+  it("기준선 안에서 열고 닫은 실험군 팝업의 리뷰·탭은 체류 시간이 있어도 위반이다", () => {
+    db = createTestDb();
+    insertParticipant(db, "exp", "EXP");
+    // 23:00:00에 열어 2분 머물고 23:02:00에 닫았다
+    insertPopup(db, {
+      anonymousId: "exp",
+      dwellMs: 120000,
+      todayFeedbackViewed: 1,
+      tabTodayClicks: 1,
+      openedAt: IN_BASELINE,
+    });
+    const result = runQuietly(db);
+    expect(result.ineligiblePopupViews.total).toBe(1);
+    expect(result.ineligibleTabViews.total).toBe(1);
   });
 });
 
