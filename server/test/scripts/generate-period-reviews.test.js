@@ -1170,12 +1170,15 @@ describe("generate-period-reviews.js — run()", () => {
 
     let inFlight = 0;
     let maxConcurrent = 0;
-    const order = [];
-    global.fetch = vi.fn(async (_url, opts) => {
+    // Gemini를 부를 때마다 그때까지 저장된 마지막 기간을 남긴다
+    const latestSaved = db.prepare(
+      "SELECT MAX(periodIndex) AS periodIndex FROM period_reviews WHERE anonymousId = ?",
+    );
+    const savedBeforeCall = [];
+    global.fetch = vi.fn(async () => {
       inFlight++;
       maxConcurrent = Math.max(maxConcurrent, inFlight);
-      const body = JSON.parse(opts.body);
-      order.push(body.contents[0].parts[0].text.length); // 호출 순서 기록용
+      savedBeforeCall.push(latestSaved.get("active-user").periodIndex);
       await Promise.resolve();
       inFlight--;
       return {
@@ -1196,6 +1199,8 @@ describe("generate-period-reviews.js — run()", () => {
 
     expect(maxConcurrent).toBe(1); // 병렬 호출 없음 — 항상 하나씩만 진행 중
     expect(global.fetch).toHaveBeenCalledTimes(TOTAL_PERIODS);
+    // 앞 기간이 모두 저장된 뒤에 다음 기간을 부른다 — 처리 순서가 바뀌면 실패한다
+    expect(savedBeforeCall).toEqual([null, ...periodIndexes().slice(0, -1)]);
 
     const rows = db
       .prepare(
