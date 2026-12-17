@@ -829,6 +829,38 @@ describe("generateAndStoreTodayReview — LLM 호출 메트릭", () => {
     });
   });
 
+  // 기간 리뷰와 같은 기준. 분석할 분포가 없어 부르지 않은 폴백은 Gemini 호출이 아니라 세지 않는다
+  it.each([
+    ["키가 있어도", "fake-key"],
+    ["키가 없어도", undefined],
+  ])(
+    "오늘 영상이 모두 카테고리를 못 가져와 Gemini를 부르지 않으면 %s 기록하지 않는다",
+    async (_label, apiKey) => {
+      const db = createTestDb();
+      insertWatchedVideos(db, {
+        anonymousId: "m3",
+        sessionId: "m3-s1",
+        watchedAt: "2026-03-10T10:00:00+09:00",
+        category: null,
+        count: 3,
+      });
+      global.fetch = vi.fn();
+      const recordMetric = vi.fn();
+
+      const result = await generateAndStoreTodayReview(db, {
+        anonymousId: "m3",
+        apiKey,
+        now,
+        recordMetric,
+      });
+
+      expect(global.fetch).not.toHaveBeenCalled();
+      // 리뷰는 대체 문구로 저장된다(만들지 않아서 안 센 것이 아니다)
+      expect(result.llmStatus).toBe("fallback");
+      expect(recordMetric).not.toHaveBeenCalled();
+    },
+  );
+
   it("오늘 본 영상이 없어 생성하지 않으면 기록하지 않는다", async () => {
     const db = createTestDb();
     const recordMetric = vi.fn();

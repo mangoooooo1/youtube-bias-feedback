@@ -148,13 +148,16 @@ async function generateOnce(
     }
   }
   const geminiMs = Date.now() - startedAt;
-  recordMetric({
-    kind: "today",
-    llmStatus,
-    failureReason,
-    geminiMs,
-    calledGemini: callGemini,
-  });
+  // 분석할 분포가 없어 부르지 않은 폴백은 기간 리뷰처럼 세지 않는다. 분포가 있는데 키가 없을 때만 no_api_key로 센다
+  if (hasCategories) {
+    recordMetric({
+      kind: "today",
+      llmStatus,
+      failureReason,
+      geminiMs,
+      calledGemini: callGemini,
+    });
+  }
 
   const genCount = nextGenCount(db, anonymousId, aggregate.reviewDate);
   const generatedAt = new Date().toISOString();
