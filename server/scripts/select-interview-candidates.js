@@ -7,10 +7,11 @@
  * 근거 수치(순위)만 만든다 — 최종 대상자 확정은 연구자가 출력을 보고 판단한다(자동 확정 아님,
  * 예: 연락 가능 여부·응답률 등 이 스크립트가 모르는 요인도 고려해야 하므로).
  *
- * 변화량은 참여자별 베이스라인 기간(period_reviews.isBaseline=1) 대비 가장 마지막으로 완료된
- * 개입기 기간의 entropy 차이로 정의한다(1차 지표 기준으로 정렬). weightedEntropy 변화량(피드백
- * 1·2로 추가된 시간 가중 보조 지표)도 함께 보고해, 두 기준의 상위/하위 순위가 갈리는 참여자가
- * 있는지 연구자가 대조할 수 있게 한다.
+ * 변화량은 끝난 개입 기간들의 평균에서 기준선 기간(period_reviews.isBaseline=1)들의 평균을
+ * 뺀 값이다. 값이 없는 기간은 평균에서 뺀다. 피드백 열람 상관 분석과 같은 정의다
+ * (period-entropy-change.js). weightedEntropy(오클릭 필터 + 시청 시간 가중, 1차 가설 지표)
+ * 변화량으로 정렬하고, entropy(영상 개수 기준, 보조 지표) 변화량도 함께 보고해 두 기준의
+ * 상위/하위 순위가 갈리는 참여자가 있는지 연구자가 대조할 수 있게 한다.
  *
  * 새 데이터 수집이나 본실험 코드 변경 없이 이미 저장된 period_reviews만 읽는다.
  *
@@ -29,8 +30,10 @@ const Database = require("better-sqlite3-multiple-ciphers");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const { fingerprint } = require("./fingerprint");
+const { periodEntropyChange } = require("./period-entropy-change");
 
 const round3 = (x) => Math.round(x * 1000) / 1000;
+const roundOrNull = (x) => (x != null ? round3(x) : null);
 const GROUPS = { EXP: ["EXP"], CON: ["CON"] };
 
 /**
@@ -66,44 +69,25 @@ function buildGroupCandidates(db, selectPeriods, groupCodes, topN) {
 
   const rows = [];
   for (const p of participants) {
-    const periods = selectPeriods.all(p.anonymousId);
-    const baseline = periods.find((r) => r.isBaseline === 1);
-    const interventionPeriods = periods.filter((r) => r.isBaseline === 0);
-    const last = interventionPeriods[interventionPeriods.length - 1];
-    // 개입기가 아직 한 구간도 끝나지 않았거나 entropy가 null(예: 그 기간에 시청 기록 없음)이면
-    // 변화량을 정의할 수 없어 후보에서 제외한다 — 연구 진행 중에는 당연히 발생할 수 있는 상태다.
-    if (
-      !baseline ||
-      !last ||
-      baseline.entropy == null ||
-      last.entropy == null
-    ) {
-      continue;
-    }
-    // 정렬은 반올림 전 원시 차이(rawEntropyChange)로 한다.
-    // round3된 표시값으로 정렬하면 실제 차이가 반올림 단위보다
-    // 작은 참여자들의 순서가 값이 아니라 우연한 DB 조회 순서로 정해질 수 있다.
-    const rawEntropyChange = last.entropy - baseline.entropy;
-    const rawWeightedEntropyChange =
-      baseline.weightedEntropy != null && last.weightedEntropy != null
-        ? last.weightedEntropy - baseline.weightedEntropy
-        : null;
+    const change = periodEntropyChange(selectPeriods.all(p.anonymousId));
+    // 개입기가 아직 한 구간도 끝나지 않았거나 weightedEntropy 변화량이 없으면(예: 그 기간들에
+    // 시청 기록 없음) 후보에서 제외한다 — 연구 진행 중에는 당연히 발생할 수 있는 상태다.
+    if (!change || change.weightedEntropyChange == null) continue;
+    // 정렬은 반올림 전 원시 차이로 한다. round3된 표시값으로 정렬하면 실제 차이가 반올림
+    // 단위보다 작은 참여자들의 순서가 값이 아니라 우연한 DB 조회 순서로 정해질 수 있다.
     rows.push({
       participant: fingerprint(p.anonymousId),
-      rawEntropyChange,
-      entropyChange: round3(rawEntropyChange),
-      weightedEntropyChange:
-        rawWeightedEntropyChange != null
-          ? round3(rawWeightedEntropyChange)
-          : null,
-      lastInterventionPeriodIndex: last.periodIndex,
+      rawWeightedEntropyChange: change.weightedEntropyChange,
+      entropyChange: roundOrNull(change.entropyChange),
+      weightedEntropyChange: round3(change.weightedEntropyChange),
+      lastInterventionPeriodIndex: change.lastIntervention.periodIndex,
     });
   }
 
-  rows.sort((a, b) => b.rawEntropyChange - a.rawEntropyChange);
+  rows.sort((a, b) => b.rawWeightedEntropyChange - a.rawWeightedEntropyChange);
 
-  // rawEntropyChange는 정렬 전용 내부값이라 최종 출력에는 반올림된 entropyChange만 남긴다.
-  const toPublic = ({ rawEntropyChange: _raw, ...rest }) => rest;
+  // 원시 차이는 정렬 전용이라 출력에는 반올림된 값만 남긴다.
+  const toPublic = ({ rawWeightedEntropyChange: _raw, ...rest }) => rest;
 
   return {
     eligibleCount: rows.length,
@@ -126,8 +110,9 @@ function run(db, { topN, now = new Date() }) {
     topN,
     note:
       "자동 확정이 아니라 연구자가 최종 판단할 수 있도록 순위와 근거 수치만 제공한다. " +
-      "entropyChange(1차 지표, 영상 개수 가중)로 정렬했고, weightedEntropyChange(2차 지표, " +
-      "시청시간 가중)도 함께 보고해 두 기준의 상위/하위 순위가 갈리는 참여자가 있는지 " +
+      "변화량은 개입 기간 평균에서 기준선 기간 평균을 뺀 값이다. " +
+      "weightedEntropyChange(1차 가설 지표, 시청 시간 가중)로 정렬했고, entropyChange(보조 " +
+      "지표, 영상 개수 기준)도 함께 보고해 두 기준의 상위/하위 순위가 갈리는 참여자가 있는지 " +
       "대조할 수 있게 한다. eligibleCount가 topN*2보다 적은 그룹은 상위/하위 구간이 겹칠 수 있다.",
     EXP: buildGroupCandidates(db, selectPeriods, GROUPS.EXP, topN),
     CON: buildGroupCandidates(db, selectPeriods, GROUPS.CON, topN),
