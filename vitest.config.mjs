@@ -66,7 +66,6 @@ export default defineConfig({
         "extension/studio/**",
         // 연구자가 필요할 때 수동으로 한 번씩 돌리는 분석 스크립트
         // 프로덕션 파이프라인(cron)에서 호출되지 않아 자동 테스트 대상이 아니다.
-        "server/scripts/compute-referrer-composition-trend.js",
         "server/scripts/compute-feedback-engagement-correlation.js",
         "server/scripts/select-interview-candidates.js",
       ],
