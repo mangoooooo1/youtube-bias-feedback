@@ -90,6 +90,91 @@ describe("run — 대상 집단·지문·순위", () => {
   });
 });
 
+// periods: [periodIndex, isBaseline, entropy, weightedEntropy]
+function addPeriods(db, anonymousId, groupCode, periods) {
+  db.prepare("INSERT INTO participants VALUES (?, ?)").run(
+    anonymousId,
+    groupCode,
+  );
+  const addPeriod = db.prepare(
+    "INSERT INTO period_reviews VALUES (?, ?, ?, ?, ?)",
+  );
+  for (const p of periods) addPeriod.run(anonymousId, ...p);
+}
+
+describe("run — 변화량 정의와 정렬 기준", () => {
+  let db;
+  beforeEach(() => {
+    db = new Database(":memory:");
+    db.exec(SCHEMA);
+  });
+  afterEach(() => db.close());
+
+  it("시간 기준(weightedEntropy) 변화량으로 정렬하고 영상 개수 기준 변화량도 함께 낸다", () => {
+    // 영상 개수 기준으로는 a가, 시간 기준으로는 b가 크다
+    addPeriods(db, "anon-a", "EXP", [
+      [1, 1, 1.0, 1.0],
+      [2, 0, 3.0, 1.2],
+    ]);
+    addPeriods(db, "anon-b", "EXP", [
+      [1, 1, 1.0, 1.0],
+      [2, 0, 1.1, 2.0],
+    ]);
+    expect(run(db, { topN: 1 }).EXP.all).toEqual([
+      {
+        participant: fingerprint("anon-b"),
+        entropyChange: 0.1,
+        weightedEntropyChange: 1,
+        lastInterventionPeriodIndex: 2,
+      },
+      {
+        participant: fingerprint("anon-a"),
+        entropyChange: 2,
+        weightedEntropyChange: 0.2,
+        lastInterventionPeriodIndex: 2,
+      },
+    ]);
+  });
+
+  it("시간 기준 변화량이 없으면 빼고, 영상 개수 기준만 없으면 null로 두고 넣는다", () => {
+    addPeriods(db, "anon-no-weighted", "EXP", [
+      [1, 1, 1.0, null],
+      [2, 0, 2.0, null],
+    ]);
+    addPeriods(db, "anon-no-entropy", "EXP", [
+      [1, 1, null, 1.0],
+      [2, 0, null, 1.5],
+    ]);
+    const { EXP } = run(db, { topN: 1 });
+    expect(EXP.eligibleCount).toBe(1);
+    expect(EXP.all).toEqual([
+      {
+        participant: fingerprint("anon-no-entropy"),
+        entropyChange: null,
+        weightedEntropyChange: 0.5,
+        lastInterventionPeriodIndex: 2,
+      },
+    ]);
+  });
+
+  it("기준선 여러 기간과 끝난 개입 기간들의 평균으로 변화량을 낸다", () => {
+    addPeriods(db, "anon-multi", "CON", [
+      [1, 1, 1.0, 1.0],
+      [2, 1, 2.0, 2.0],
+      [3, 0, 2.0, 3.0],
+      [4, 0, 3.0, 4.0],
+    ]);
+    expect(run(db, { topN: 1 }).CON.all).toEqual([
+      {
+        participant: fingerprint("anon-multi"),
+        entropyChange: 1,
+        weightedEntropyChange: 2,
+        lastInterventionPeriodIndex: 4,
+      },
+    ]);
+  });
+});
+
 describe("main — 암호화 DB 파일로 실행", () => {
   const KEY = "test-key";
   let dir;

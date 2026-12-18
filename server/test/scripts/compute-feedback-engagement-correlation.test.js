@@ -104,6 +104,38 @@ describe("run — 대상 집단과 참여자 표시", () => {
     ]);
     expect(JSON.stringify(report)).not.toContain("anon-");
   });
+
+  it("기준선 여러 기간과 끝난 개입 기간들의 평균으로 변화량을 내고, 열람은 마지막 개입 기간 끝날까지 센다", () => {
+    db.prepare("INSERT INTO participants VALUES (?, ?)").run(
+      "anon-multi",
+      "EXP",
+    );
+    const addPeriod = db.prepare(
+      "INSERT INTO period_reviews VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    addPeriod.run("anon-multi", 1, "2026-09-07", 1, 1.0, 1.0);
+    addPeriod.run("anon-multi", 2, "2026-09-14", 1, 2.0, 2.0);
+    addPeriod.run("anon-multi", 3, "2026-09-21", 0, 2.0, 3.0);
+    addPeriod.run("anon-multi", 4, "2026-09-28", 0, 3.0, 4.0);
+    const addView = db.prepare("INSERT INTO sessions VALUES (?, ?)");
+    addView.run("anon-multi", "2026-09-17T03:00:00.000Z");
+    // KST 9/28 23:30 — 마지막 개입 기간 마지막 날이라 센다
+    addView.run("anon-multi", "2026-09-28T14:30:00.000Z");
+    // KST 9/29 00:30 — 끝난 뒤라 세지 않는다
+    addView.run("anon-multi", "2026-09-28T15:30:00.000Z");
+
+    const row = run(db).rows.find(
+      (r) => r.participant === fingerprint("anon-multi"),
+    );
+    expect(row).toEqual({
+      participant: fingerprint("anon-multi"),
+      viewCount: 2,
+      pastDayViewCount: 0,
+      lastInterventionPeriodIndex: 4,
+      entropyChange: 1,
+      weightedEntropyChange: 2,
+    });
+  });
 });
 
 describe("main — 암호화 DB 파일로 실행", () => {
