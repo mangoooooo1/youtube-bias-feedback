@@ -58,6 +58,37 @@ describe("validatePopupEvent — anonymousId", () => {
   );
 });
 
+describe("validatePopupEvent — eventId (옵션 필드, 멱등 키·하위호환)", () => {
+  it.each([undefined, null])("%s이면 통과한다(구버전 확장)", (value) => {
+    expect(validatePopupEvent(basePayload({ eventId: value }))).toBeNull();
+  });
+
+  it.each(["", "  "])("빈 문자열(%j)이면 거부한다", (value) => {
+    expect(validatePopupEvent(basePayload({ eventId: value }))).toEqual({
+      code: ERROR_CODES.INVALID_FIELD_VALUE,
+      field: "eventId",
+    });
+  });
+
+  it.each([true, 1, { x: 1 }])(
+    "문자열이 아니면(%j) 거부한다 — better-sqlite3에 그대로 바인딩하면 500이 나거나 숫자가 글자로 저장된다",
+    (value) => {
+      expect(validatePopupEvent(basePayload({ eventId: value }))).toEqual({
+        code: ERROR_CODES.INVALID_FIELD_VALUE,
+        field: "eventId",
+      });
+    },
+  );
+
+  it("유효한 문자열이면 통과한다", () => {
+    expect(
+      validatePopupEvent(
+        basePayload({ eventId: "9b2f1c3e-4d5a-4b6c-8d7e-0f1a2b3c4d5e" }),
+      ),
+    ).toBeNull();
+  });
+});
+
 describe("validatePopupEvent — 카운트 필드 (dwellMs/tabTodayClicks/tabWeekClicks/pastDayReviewViews)", () => {
   it.each(["dwellMs", "tabTodayClicks", "tabWeekClicks", "pastDayReviewViews"])(
     "%s는 미전송(undefined)이면 통과한다(하위호환)",

@@ -3,6 +3,7 @@ import {
   validateVideoEvent,
   validateWatchStats,
   readPlayedSeconds,
+  MAX_LENGTHS,
 } from "../../routes/video-events-validate.js";
 import { ERROR_CODES } from "../../middleware/responseHandler.js";
 
@@ -306,12 +307,55 @@ describe("validateVideoEvent — resumedFromEventId (옵션 필드, 다시 재�
   });
 });
 
-describe("validateVideoEvent — title (옵션, 검증 대상 아님)", () => {
+describe("validateVideoEvent — title (옵션, 문자열만 허용)", () => {
   it("title이 없어도 통과한다", () => {
     const payload = basePayload();
     delete payload.title;
     expect(validateVideoEvent(payload)).toBeNull();
   });
+
+  it("null이면 통과한다(확장이 제목을 못 읽은 경우)", () => {
+    expect(validateVideoEvent(basePayload({ title: null }))).toBeNull();
+  });
+
+  it.each([true, 123, { x: 1 }])(
+    "문자열이 아니면(%j) 거부한다 — better-sqlite3에 그대로 바인딩하면 500이 나거나 숫자가 글자로 저장된다",
+    (value) => {
+      expect(validateVideoEvent(basePayload({ title: value }))).toEqual({
+        code: ERROR_CODES.INVALID_FIELD_VALUE,
+        field: "title",
+      });
+    },
+  );
+});
+
+describe("validateVideoEvent — 길이 상한 (videoId/title/entryHost/entryPath)", () => {
+  it("상한은 정상 확장 값이 닿지 않게 넉넉하게 둔다", () => {
+    expect(MAX_LENGTHS).toEqual({
+      videoId: 64,
+      title: 1000,
+      entryHost: 255,
+      entryPath: 2048,
+    });
+  });
+
+  it.each(Object.entries(MAX_LENGTHS))(
+    "%s가 상한(%i자)과 같으면 통과한다(경계값)",
+    (field, max) => {
+      expect(
+        validateVideoEvent(basePayload({ [field]: "a".repeat(max) })),
+      ).toBeNull();
+    },
+  );
+
+  it.each(Object.entries(MAX_LENGTHS))(
+    "%s가 상한(%i자)보다 1자 길면 거부한다",
+    (field, max) => {
+      expect(
+        validateVideoEvent(basePayload({ [field]: "a".repeat(max + 1) })),
+      ).toEqual({ code: ERROR_CODES.INVALID_FIELD_VALUE, field });
+    },
+  );
 });
 
 // PATCH /api/video-events/:eventId 본문 검증 (시청시간 원시 데이터)
