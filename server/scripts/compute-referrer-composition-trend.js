@@ -12,14 +12,19 @@
  * "Viewlens 기준분포 이탈도·시간적 자기유사도 지표 명세서.md")와 동일한 원칙 —
  * 연구자 내부 분석 전용, 참여자 화면에 노출하지 않는다(트랙 A).
  *
- * 사용: node server/scripts/compute-referrer-composition-trend.js
+ * 대상은 EXP·CON이다(TEST는 내부 테스트 자료라 뺀다). 참여자는 지문으로만 출력한다. DB는 읽기 전용으로 연다.
+ *
+ * 사용:
+ *   node server/scripts/compute-referrer-composition-trend.js <DB 경로>
+ *   (DB 경로는 SOURCE_DB_PATH로도 지정 가능)
  */
 const fs = require("fs");
 const path = require("path");
+const Database = require("better-sqlite3-multiple-ciphers");
 
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
-const { db, initializeDB } = require("../db");
+const { fingerprint } = require("./fingerprint");
 const { dayFromInstall, kstDateStr } = require("../pipeline/period-boundaries");
 const { mergeResumedWatches } = require("../pipeline/viewing-aggregate");
 const {
@@ -28,7 +33,7 @@ const {
   BASELINE_DAYS,
 } = require("../pipeline/study-constants");
 
-const ELIGIBLE_GROUPS = ["EXP", "TEST-EXP", "CON", "TEST-CON"];
+const GROUPS = ["EXP", "CON"];
 const REFERRER_TYPES = [
   "direct_search",
   "home_feed",
@@ -112,15 +117,14 @@ function groupAverage(participantRows, totalPeriods) {
   return out;
 }
 
-function main() {
-  initializeDB();
-
+/** 대상 집단 참여자의 기간별 구성비와 집단 평균 */
+function run(db, { now = new Date() } = {}) {
   const participants = db
     .prepare(
       `SELECT anonymousId, group_code AS groupCode, installDate FROM participants
-       WHERE group_code IN (${ELIGIBLE_GROUPS.map(() => "?").join(",")})`,
+       WHERE group_code IN (${GROUPS.map(() => "?").join(",")})`,
     )
-    .all(...ELIGIBLE_GROUPS);
+    .all(...GROUPS);
   const selectEvents = db.prepare(
     `SELECT eventId, resumedFromEventId, referrerType, watchedAt FROM video_events WHERE anonymousId = ?`,
   );
@@ -129,15 +133,14 @@ function main() {
   const byParticipant = participants.map((p) => {
     const events = selectEvents.all(p.anonymousId);
     return {
-      anonymousId: p.anonymousId,
+      participant: fingerprint(p.anonymousId),
       groupCode: p.groupCode,
       byPeriod: compositionByPeriod(events, p.installDate),
     };
   });
 
-  const isTest = (g) => g === "TEST-EXP" || g === "TEST-CON";
-  const report = {
-    generatedAt: new Date().toISOString(),
+  return {
+    generatedAt: now.toISOString(),
     totalPeriods,
     baselineDays: BASELINE_DAYS,
     daysPerPeriod: DAYS_PER_PERIOD,
@@ -146,24 +149,49 @@ function main() {
       "기준)을 그대로 따른다 — 본실험용 설정으로 바뀌면 이 스크립트를 다시 실행해야 한다.",
     groupAverage: {
       EXP: groupAverage(
-        byParticipant.filter(
-          (r) => r.groupCode === "EXP" && !isTest(r.groupCode),
-        ),
+        byParticipant.filter((r) => r.groupCode === "EXP"),
         totalPeriods,
       ),
       CON: groupAverage(
-        byParticipant.filter(
-          (r) => r.groupCode === "CON" && !isTest(r.groupCode),
-        ),
+        byParticipant.filter((r) => r.groupCode === "CON"),
         totalPeriods,
       ),
     },
     byParticipant,
   };
+}
 
-  db.close();
+/** 저장한 파일 경로를 돌려준다. 입력이 잘못되면 exitCode 1로 두고 null */
+function main({
+  argv = process.argv.slice(2),
+  env = process.env,
+  outDir = path.join(__dirname, "output"),
+} = {}) {
+  const dbPath = env.SOURCE_DB_PATH || argv[0];
+  const key = env.DB_ENCRYPTION_KEY;
+  if (!dbPath || !fs.existsSync(dbPath)) {
+    console.error(
+      `[referrer-trend] DB 경로가 없거나 파일이 없습니다: ${dbPath}`,
+    );
+    process.exitCode = 1;
+    return null;
+  }
+  if (!key) {
+    console.error("[referrer-trend] DB_ENCRYPTION_KEY 환경변수가 필요합니다.");
+    process.exitCode = 1;
+    return null;
+  }
 
-  const outDir = path.join(__dirname, "output");
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  let report;
+  try {
+    db.pragma("cipher = 'sqlcipher'");
+    db.key(Buffer.from(key));
+    report = run(db);
+  } finally {
+    db.close();
+  }
+
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(
     outDir,
@@ -171,11 +199,18 @@ function main() {
   );
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
   console.log(
-    `[referrer-trend] 참여자 ${byParticipant.length}명 처리 완료 — 저장됨: ${outPath}`,
+    `[referrer-trend] 참여자 ${report.byParticipant.length}명 처리 완료 — 저장됨: ${outPath}`,
   );
+  return outPath;
 }
 
-// 직접 실행할 때만 돈다. 테스트는 계산 함수만 불러 쓴다
-if (require.main === module) main();
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    console.error("[referrer-trend] 스크립트 오류:", err.message);
+    process.exitCode = 1;
+  }
+}
 
-module.exports = { composition, compositionByPeriod };
+module.exports = { composition, compositionByPeriod, run, main };
