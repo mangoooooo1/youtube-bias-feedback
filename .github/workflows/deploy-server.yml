@@ -117,6 +117,8 @@ jobs:
             cd ~/youtube-bias-feedback
             rm -rf server/test extension docs .github .git
             pnpm install --prod
+            # 비밀값을 쓰기 전에 본인만 읽게 한다. > 로 다시 써도 권한은 그대로 남는다
+            touch server/.env && chmod 600 server/.env
             echo "PORT=3000" > server/.env
             echo "NODE_ENV=production" >> server/.env
             echo "DB_ENCRYPTION_KEY=${{ secrets.DB_ENCRYPTION_KEY }}" >> server/.env

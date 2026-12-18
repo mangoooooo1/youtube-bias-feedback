@@ -1,0 +1,3 @@
+# 연구 서버 /etc/nginx/conf.d/noquery-log.conf 사본(2026-12-18 서버와 대조). 사용법은 같은 폴더 README.md.
+# combined 형식에서 요청 줄($request)만 쿼리 없는 경로로 바꿨다. 참여 코드 확인 요청이 코드를 쿼리로 보내므로 접근 로그에 남기지 않는다.
+log_format noquery '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent "$http_referer" "$http_user_agent"';
