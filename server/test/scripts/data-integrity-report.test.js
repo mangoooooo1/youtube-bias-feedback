@@ -9,12 +9,14 @@ import {
   findNearDuplicates,
   findSessionCountMismatches,
   findLateArrivals,
+  findFutureWatchedAt,
   classify,
   CHECK_LABELS,
   SETTLE_MS,
   RUN_INTERVAL_MS,
   NEAR_DUPLICATE_MS,
   LATE_ARRIVAL_MS,
+  FUTURE_WATCHED_MS,
   formatIntegritySummary,
   reportToHealthchecks,
   sendIntegrityGauges,
@@ -316,6 +318,50 @@ describe("findLateArrivals — 시청 뒤 24시간 넘게 늦게 도착한 영�
   });
 });
 
+describe("findFutureWatchedAt — 시청 시각이 도착보다 1시간 넘게 미래인 영상 기록(PC 시계가 빠름)", () => {
+  it("기준은 1시간이다(설치일 검사의 미래 허용 폭과 같음)", () => {
+    expect(FUTURE_WATCHED_MS).toBe(60 * 60 * 1000);
+  });
+
+  it("시청 시각이 도착보다 1시간 넘게 앞서면 잡고, 기준 시각은 도착 시각이다", () => {
+    const arrivedMs = NOW - 5 * DAY;
+    const watchedMs = arrivedMs + FUTURE_WATCHED_MS + 1;
+    expect(findFutureWatchedAt([event({ watchedMs, arrivedMs })])).toEqual([
+      {
+        anonymousId: "u1",
+        sessionId: "s1",
+        aheadMs: FUTURE_WATCHED_MS + 1,
+        refMs: arrivedMs,
+      },
+    ]);
+  });
+
+  it.each([
+    ["정확히 1시간", 60 * 60 * 1000],
+    ["2차 테스트 최대값 23.4초", 23400],
+  ])("%s 앞선 기록은 잡지 않는다", (_label, aheadMs) => {
+    const arrivedMs = NOW - 5 * DAY;
+    expect(
+      findFutureWatchedAt([
+        event({ watchedMs: arrivedMs + aheadMs, arrivedMs }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("늦게 도착한 기록은 잡지 않는다(시계가 느린 것과 전송 지연은 구별할 수 없어 도착 지연 점검이 본다)", () => {
+    const watchedMs = NOW - 5 * DAY;
+    expect(
+      findFutureWatchedAt([
+        event({ watchedMs, arrivedMs: watchedMs + 2 * DAY }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("도착 시각을 읽을 수 없는 기록은 세지 않는다", () => {
+    expect(findFutureWatchedAt([event({ arrivedMs: null })])).toEqual([]);
+  });
+});
+
 function createTestDb() {
   const db = new Database(":memory:");
   db.exec(`
@@ -563,6 +609,46 @@ describe("run — 도착 지연", () => {
       "도착 지연 24시간 초과 영상 기록: 전체 1건, 신규 1건",
     );
     expect(output).toContain("지연=120.0시간");
+    expect(output).not.toContain(secretId);
+  });
+});
+
+describe("run — 도착보다 미래인 시청 시각", () => {
+  let db;
+  afterEach(() => {
+    db?.close();
+    vi.restoreAllMocks();
+  });
+
+  it("시간대 표기 없는 도착 시각(datetime('now'))을 UTC로 읽어 판정하고, TEST 그룹은 빼며, 출력에 anonymousId 원본을 남기지 않는다", () => {
+    db = createTestDb();
+    const secretId = "11111111-2222-3333-4444-555555555555";
+    insertParticipant(db, secretId);
+    insertParticipant(db, "tester", "TEST-EXP");
+    // 신규 창(지금−2일 ~ 지금−1일) 안에 도착. 도착 시각을 한국 시각으로 잘못 읽으면 9시간 이르게 보여 둘 다 잡힌다
+    const arrivedAt = "2026-11-08 12:00:00";
+    const ahead = {
+      watchedAt: "2026-11-08T23:00:00+09:00",
+      createdAt: arrivedAt,
+    };
+    insertEvent(db, { eventId: "f1", anonymousId: secretId, ...ahead });
+    insertEvent(db, {
+      eventId: "f2",
+      anonymousId: secretId,
+      watchedAt: "2026-11-08T12:30:00.000Z",
+      createdAt: arrivedAt,
+    });
+    insertEvent(db, { eventId: "t1", anonymousId: "tester", ...ahead });
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const result = run(db, { now: NOW });
+
+    expect(result.futureWatchedAt).toMatchObject({ total: 1, newCount: 1 });
+    const output = log.mock.calls.flat().join("\n");
+    expect(output).toContain(
+      "시청 시각이 도착보다 1시간 넘게 미래인 영상 기록: 전체 1건, 신규 1건",
+    );
+    expect(output).toContain("앞섬=2.0시간 도착시각=2026-11-08T12:00:00.000Z");
     expect(output).not.toContain(secretId);
   });
 });
