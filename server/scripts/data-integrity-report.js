@@ -56,8 +56,10 @@ const LATE_ARRIVAL_MS = DAY_MS;
 // 시청 시각이 도착보다 이만큼 넘게 미래면 PC 시계가 빠른 것으로 본다. 설치일 검사의 미래 허용 폭과 같다
 const FUTURE_WATCHED_MS = 60 * 60 * 1000;
 
-// 저장 형식이 섞여 있어도(오프셋 포함 ISO, datetime('now')) 같은 기준의 ms로 바꾼다. 읽을 수 없으면 NULL
-const toMs = (column) => `(julianday(${column}) - 2440587.5) * 86400000.0`;
+// 저장 형식이 섞여 있어도(오프셋 포함 ISO, datetime('now')) 같은 기준의 ms로 바꾼다. 읽을 수 없으면 NULL.
+// julianday의 소수 오차로 경계 간격(정확히 1시간·10초 등) 판정이 뒤집히지 않게 정수 ms로 반올림한다
+const toMs = (column) =>
+  `ROUND((julianday(${column}) - 2440587.5) * 86400000.0)`;
 
 const sessionKey = (anonymousId, sessionId) => `${anonymousId}\n${sessionId}`;
 

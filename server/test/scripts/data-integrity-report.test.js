@@ -516,6 +516,65 @@ describe("collectRecords — DB 조회", () => {
   });
 });
 
+// julianday를 ms로 바꾸면 소수 오차가 남아, 정확히 경계인 간격이 조금 크게 계산될 수 있다
+describe("DB에서 읽은 시각의 경계 판정", () => {
+  let db;
+  afterEach(() => db?.close());
+
+  it("도착보다 정확히 1시간 미래인 기록은 잡지 않고, 1시간+1ms는 잡는다", () => {
+    db = createTestDb();
+    insertParticipant(db, "u1");
+    const createdAt = "2026-11-08 01:00:00";
+    insertEvent(db, {
+      eventId: "exact",
+      anonymousId: "u1",
+      sessionId: "exact",
+      watchedAt: "2026-11-08T02:00:00.000Z",
+      createdAt,
+    });
+    insertEvent(db, {
+      eventId: "plus1",
+      anonymousId: "u1",
+      sessionId: "plus1",
+      watchedAt: "2026-11-08T02:00:00.001Z",
+      createdAt,
+    });
+
+    expect(findFutureWatchedAt(collectRecords(db).events)).toEqual([
+      {
+        anonymousId: "u1",
+        sessionId: "plus1",
+        aheadMs: FUTURE_WATCHED_MS + 1,
+        refMs: Date.parse("2026-11-08T01:00:00.000Z"),
+      },
+    ]);
+  });
+
+  it("같은 영상을 정확히 10초 간격으로 다시 기록하면 중복으로 잡는다", () => {
+    db = createTestDb();
+    insertParticipant(db, "u1");
+    insertEvent(db, {
+      eventId: "first",
+      anonymousId: "u1",
+      watchedAt: "2026-11-08T00:00:02.000Z",
+    });
+    insertEvent(db, {
+      eventId: "second",
+      anonymousId: "u1",
+      watchedAt: "2026-11-08T00:00:12.000Z",
+    });
+
+    expect(findNearDuplicates(collectRecords(db).events)).toEqual([
+      {
+        anonymousId: "u1",
+        sessionId: "s1",
+        gapMs: NEAR_DUPLICATE_MS,
+        refMs: Date.parse("2026-11-08T00:00:12.000Z"),
+      },
+    ]);
+  });
+});
+
 describe("run — 복구 이력이 있는 ID의 세션 행 누락", () => {
   let db;
   afterEach(() => {
