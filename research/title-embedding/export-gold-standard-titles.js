@@ -9,6 +9,8 @@
  * - 세션 순서를 섞어서 익명 번호(S01, S02...)를 매긴다. 원래 순서가 그리드 셀 크기순이라
  *   그대로 두면 평정자가 순서에서 난이도·다양성 패턴을 눈치챌 수 있다.
  * - 키 파일(.json)은 평정자에게 절대 보여주지 않는다. 채점 결과 취합 때만 사용한다.
+ * - 키 파일의 참여자는 지문으로만 적는다. 표본 파일에도 지문만 있어, 제목을 찾을 때 필요한
+ *   원본 ID는 sessionId로 sessions 행에서 읽는다.
  *
  * 사용:
  *   SOURCE_DB_PATH="..." DB_ENCRYPTION_KEY="..." node research/title-embedding/export-gold-standard-titles.js
@@ -22,6 +24,8 @@ const Database = require("better-sqlite3-multiple-ciphers");
 require("dotenv").config({
   path: path.join(__dirname, "..", "..", "server", ".env"),
 });
+
+const { fingerprint } = require("../../server/scripts/fingerprint");
 
 const SOURCE_DB_PATH = process.env.SOURCE_DB_PATH || process.argv[2];
 const DB_ENCRYPTION_KEY = process.env.DB_ENCRYPTION_KEY;
@@ -105,7 +109,7 @@ function main() {
      ORDER BY watchedAt ASC`,
   );
   const sessionMetaStmt = db.prepare(
-    "SELECT startTime, endTime FROM sessions WHERE sessionId = ?",
+    "SELECT anonymousId, startTime, endTime FROM sessions WHERE sessionId = ?",
   );
   const titleByTimeRangeStmt = db.prepare(
     `SELECT title FROM video_events
@@ -115,29 +119,32 @@ function main() {
   );
 
   function resolveTitles(s) {
+    const meta = sessionMetaStmt.get(s.sessionId);
+    // 세션 행이 없으면(표본과 다른 DB) 참여자를 알 수 없어 null로 둔다
+    const participant = meta ? fingerprint(meta.anonymousId) : null;
     const bySessionId = titleBySessionIdStmt
       .all(s.sessionId)
       .map((r) => r.title);
     if (bySessionId.length > 0)
-      return { titles: bySessionId, method: "sessionId" };
+      return { titles: bySessionId, method: "sessionId", participant };
 
-    const meta = sessionMetaStmt.get(s.sessionId);
-    if (!meta) return { titles: [], method: "no_session_row" };
+    if (!meta) return { titles: [], method: "no_session_row", participant };
 
     const byTimeRange = titleByTimeRangeStmt
-      .all(s.anonymousId, meta.startTime, meta.endTime)
+      .all(meta.anonymousId, meta.startTime, meta.endTime)
       .map((r) => r.title);
     return {
       titles: byTimeRange,
       method: byTimeRange.length > 0 ? "timeRange" : "none",
+      participant,
     };
   }
 
   const methodCounts = {};
   const withTitles = sample.sessions.map((s) => {
-    const { titles, method } = resolveTitles(s);
+    const { titles, method, participant } = resolveTitles(s);
     methodCounts[method] = (methodCounts[method] ?? 0) + 1;
-    return { ...s, titles, matchMethod: method };
+    return { ...s, titles, matchMethod: method, participant };
   });
 
   db.close();
@@ -204,7 +211,7 @@ function main() {
   const keyJson = shuffled.map((s, idx) => ({
     ratingId: `S${pad(idx + 1)}`,
     sessionId: s.sessionId,
-    anonymousId: s.anonymousId,
+    participant: s.participant,
     groupCode: s.groupCode,
     isTestAccount: s.isTestAccount,
     videoCount: s.videoCount,
