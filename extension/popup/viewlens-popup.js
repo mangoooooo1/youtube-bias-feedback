@@ -1117,8 +1117,6 @@ async function boot() {
     "group",
     "installDate",
     "sessions",
-    "tone",
-    "dark",
     "currentSession",
     "lastWatchedAt",
     "anonymousId",
@@ -1151,8 +1149,6 @@ async function boot() {
     isOwnRecord(s, stored.anonymousId),
   );
   const installDate = stored.installDate || null;
-  const toneName = stored.tone || DEFAULT_TONE;
-  const darkMode = !!stored.dark;
 
   // Inject real data into VL globals before popup renders
   // videoCount는 참고치일 뿐, 실제 저장된 영상 데이터는 세션 종료 시 항상 정확히 합쳐진다.
@@ -1290,7 +1286,7 @@ async function boot() {
 
   // Apply theme tokens
   const popEl = document.getElementById("vl-popup-root");
-  applyTokens(popEl, toneName, darkMode);
+  applyTokens(popEl, DEFAULT_TONE, false);
 
   // Mount popup
   const popup = new ViewLensPopup(popEl);

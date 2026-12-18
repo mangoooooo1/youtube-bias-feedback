@@ -1,0 +1,29 @@
+# 연구 서버 nginx 사이트 설정 사본(2026-12-17 서버와 대조). example.com 자리에 도메인을 넣는다.
+# 사용법과 새 서버에서 인증서를 처음 받는 순서는 같은 폴더 README.md.
+server {
+    server_name example.com;
+    location / {
+        proxy_pass http://localhost:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/example.com/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+}
+server {
+    if ($host = example.com) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+    listen 80;
+    server_name example.com;
+    return 404; # managed by Certbot
+
+
+}

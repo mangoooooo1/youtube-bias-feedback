@@ -94,14 +94,6 @@ export async function getAllSessions() {
 }
 
 /**
- * 진행 중인 세션을 지운다.
- * @returns {Promise<void>}
- */
-export async function clearCurrentSession() {
-  await chrome.storage.local.set({ currentSession: null });
-}
-
-/**
  * 세션 종료를 큐에 직렬화해 실행한다(동시 호출 시 경합 방지).
  * @param {{minIdleMs?: number}} [options] - 주면 마지막 시청 후 이만큼 지나지 않았을 때 닫지 않는다
  * @returns {Promise<object[]>} 이번에 닫은 세션들(없으면 빈 배열)
@@ -896,8 +888,6 @@ async function _setVideoEventSent(event, value) {
 
 // --- 온보딩 ---
 
-export const VALID_GROUPS = ["EXP", "CON", "TEST-EXP", "TEST-CON"];
-
 /**
  * 온보딩 정보를 읽는다. group이 없으면(온보딩 전) null을 반환한다.
  * @returns {Promise<{anonymousId: string, group: string, installDate: string, participantToken: string}|null>}
@@ -1027,19 +1017,6 @@ export async function invalidateParticipantSync() {
   if (!participantSynced) return false;
   await chrome.storage.local.set({ participantSynced: false });
   return true;
-}
-
-/**
- * 참여자를 온보딩 처리한다 — anonymousId를 새로 발급하고 그룹·설치일을 저장한다.
- * @param {string} group - VALID_GROUPS 중 하나
- * @returns {Promise<void>}
- */
-export async function saveOnboarding(group) {
-  await chrome.storage.local.set({
-    anonymousId: crypto.randomUUID(),
-    group,
-    installDate: new Date().toISOString(),
-  });
 }
 
 /**

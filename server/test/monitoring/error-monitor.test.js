@@ -352,6 +352,28 @@ describe("readNewText — 커서 이후만 읽기 + 로테이션 대응", () => 
     expect(result.reason).toContain("permission denied");
   });
 
+  it("실패하면 알림용 오류 코드를 함께 돌려준다(없으면 오류 이름)", () => {
+    const missing = readNewText(
+      "/no/such/file.log",
+      {},
+      fakeFs({ exists: false, size: 0, ino: 1, content: "" }),
+    );
+    const fsImpl = fakeFs({ size: 10, ino: 100, content: "[Error] x\n" });
+    fsImpl.openSync = () => {
+      throw Object.assign(new Error("EACCES: permission denied"), {
+        code: "EACCES",
+      });
+    };
+    const statFs = fakeFs({ size: 10, ino: 100, content: "" });
+    statFs.statSync = () => {
+      throw new TypeError("bad stat");
+    };
+
+    expect(missing.code).toBe("ENOENT");
+    expect(readNewText("/log", {}, fsImpl).code).toBe("EACCES");
+    expect(readNewText("/log", {}, statFs).code).toBe("TypeError");
+  });
+
   it("커서가 없으면(최초 실행) 파일 전체를 읽는다", () => {
     const content = "[Error] first\n";
     const fsImpl = fakeFs({ size: content.length, ino: 100, content });
@@ -624,6 +646,21 @@ describe("main — 로그 판정·ping·상태 저장 조합", () => {
     const saved = readSavedState();
     expect(saved.cursor.offset).toBe(fs.statSync(logPath).size);
     expect(Object.keys(saved.fingerprints)).toHaveLength(1);
+  });
+
+  it("ERROR_LOG_PATH를 못 읽으면 알림에는 오류 코드만 보내고 경로는 로그에만 남긴다", async () => {
+    stubPing(200);
+
+    await main();
+
+    const [url, opts] = fetchMock.mock.calls[0];
+    expect(url).toBe(`${PING_URL}/fail`);
+    expect(opts.body).toBe("ERROR_LOG_PATH를 읽을 수 없습니다(ENOENT)");
+    expect(console.error).toHaveBeenCalledWith(
+      `[error-monitor] 로그 읽기 실패(${logPath}):`,
+      `파일 없음: ${logPath}`,
+    );
+    expect(process.exitCode).toBe(1);
   });
 
   // 저장하면 다음 실행이 이 에러를 건너뛰어 알림이 영영 누락된다

@@ -6,15 +6,17 @@
  * 화면에서 막는 장치(팝업·서버의 자격 판정)가 실제로 막았는지 보는 사후 점검이다.
  * - 대조군 세션 피드백: 대조군 세션에 알림·열람·확인 시각이 있다(대조군은 세션 피드백 대상이 아니다)
  * - 실험군 기준선 중 세션 피드백: 알림·열람·확인 시각이 기준선 기간 안이다
- * - 자격 밖 팝업 열람: 오늘·지난 날 리뷰를 본 팝업을, 연 시각에 자격이 없었다
+ * - 자격 밖 팝업 열람: 오늘·지난 날 리뷰를 본 팝업이 닫힐 때까지 자격이 없었다
  *   (실험군은 기준선 안, 대조군은 연구 종료 코드 검증 전)
- * - 자격 밖 피드백 탭 노출: 오늘·주차별 탭 줄은 자격이 있을 때만 그려지는데, 자격이 없는 시각의 팝업에
+ * - 자격 밖 피드백 탭 노출: 오늘·주차별 탭 줄은 자격이 있을 때만 그려지는데, 닫힐 때까지 자격이 없던 팝업에
  *   탭 클릭이나 주차별 탭 체류가 남았다. 리뷰를 봤다는 근거는 아니지만 화면 차단에 빈틈이 있었다는 신호다
  * - 대조군 세션 리뷰 생성: 대조군 세션에 리뷰 문장이 있다
  * - 판정 불가: 리뷰나 탭 흔적이 있는 팝업인데 연 시각이 없다(구버전 확장)
  *
  * 자격 판정은 서버가 리뷰를 내줄 때 쓰는 isTodayReviewEligible과 같은 규칙이다.
- * 기준선 날짜의 리뷰를 기준선이 끝난 뒤 보는 것은 의도된 동작이라, 날짜가 아니라 연 시각으로 판정한다.
+ * 기준선 날짜의 리뷰를 기준선이 끝난 뒤 보는 것은 의도된 동작이라, 날짜가 아니라 팝업 시각으로 판정한다.
+ * 팝업 화면은 다시 그릴 때마다 자격을 따져, 팝업 안에서 종료 코드를 통과하거나 자정이 지나 기준선이 끝나면
+ * 같은 팝업에 탭 줄이 그려진다. 그래서 팝업은 닫은 시각(연 시각 + 체류 시간)의 자격으로 본다.
  * 대조군의 오늘·기간 리뷰 행은 종료 뒤 공개하려고 미리 만드는 것이라 보지 않는다.
  *
  * 위반 여부는 일어난 시각으로 판정하고, 신규는 서버에 도착한 시각으로 센다.
@@ -42,7 +44,11 @@ const {
   FEEDBACK_GROUPS,
   CONTROL_GROUPS,
 } = require("../routes/today-reviews-query");
-const { pingSuccess, pingFail } = require("../monitoring/healthchecks-ping");
+const {
+  pingSuccess,
+  pingFail,
+  summarizeError,
+} = require("../monitoring/healthchecks-ping");
 const { createDogStatsd } = require("../monitoring/dogstatsd");
 
 const PING_ENV_VAR = "FEEDBACK_EXPOSURE_PING_URL";
@@ -112,7 +118,7 @@ function collectRecords(db) {
     .filter((s) => participants.has(s.anonymousId));
   const popups = db
     .prepare(
-      `SELECT anonymousId, eventId, ${toMs("openedAt")} AS openedMs,
+      `SELECT anonymousId, eventId, ${toMs("openedAt")} AS openedMs, dwellMs,
               ${toMs("createdAt")} AS createdMs,
               todayFeedbackViewed, pastDayReviewViews,
               tabTodayClicks, tabWeekClicks, periodFeedbackViewed
@@ -188,7 +194,17 @@ function findControlSessionReviews(sessions, participants) {
 }
 
 /**
- * 리뷰·탭 흔적이 있는 팝업 기록을 연 시각의 자격으로 나눈다.
+ * 팝업을 닫은 시각(연 시각 + 체류 시간). 자격은 한번 생기면 없어지지 않아, 이 시각에 자격이 없으면
+ * 팝업이 열려 있는 내내 자격이 없었다. 체류 시간이 없으면 연 시각이다
+ */
+function popupClosedMs(popup) {
+  return Number.isFinite(popup.dwellMs)
+    ? popup.openedMs + popup.dwellMs
+    : popup.openedMs;
+}
+
+/**
+ * 리뷰·탭 흔적이 있는 팝업 기록을 닫은 시각의 자격으로 나눈다. 출력 시각은 연 시각이다.
  * @returns {{ineligibleViews: object[], ineligibleTabs: object[], unjudged: object[]}}
  *   자격 밖 리뷰 열람, 자격 밖 탭 노출, 연 시각이 없어 판정할 수 없는 기록
  */
@@ -208,7 +224,9 @@ function classifyPopupViews(popups, participants) {
     const tabs = flagsOf(POPUP_TAB_FLAGS, p);
     if (!Number.isFinite(p.openedMs)) {
       unjudged.push(row([views, tabs].filter(Boolean).join(",")));
-    } else if (!isEligibleAt(participants.get(p.anonymousId), p.openedMs)) {
+    } else if (
+      !isEligibleAt(participants.get(p.anonymousId), popupClosedMs(p))
+    ) {
       if (views) ineligibleViews.push(row(views));
       if (tabs) ineligibleTabs.push(row(tabs));
     }
@@ -338,7 +356,7 @@ async function main() {
   try {
     result = run(db);
   } catch (err) {
-    await pingFail(PING_ENV_VAR, `실행 실패: ${err.message}`);
+    await pingFail(PING_ENV_VAR, `실행 실패: ${summarizeError(err)}`);
     throw err;
   } finally {
     db.close();

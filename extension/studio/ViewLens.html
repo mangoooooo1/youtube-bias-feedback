@@ -32,10 +32,12 @@
     <script src="../popup/viewlens-screens.js"></script>
     <!-- tweaks panel class -->
     <script src="tweaks-panel.js"></script>
-    <!-- app shell + Studio -->
+    <!-- app shell -->
     <script src="../popup/viewlens-app.js"></script>
     <!-- 날짜 헬퍼(dateStr 등) — chrome API가 없으면 boot는 건너뛴다 -->
     <script src="../popup/viewlens-popup.js"></script>
+    <!-- Studio (browser mock + tweaks panel) — 배포 zip에 들어가지 않는다 -->
+    <script src="studio.js"></script>
 
     <script>
       // Boot the Studio into #root

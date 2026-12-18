@@ -6,9 +6,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// server/test/routes/period-reviews.test.js와 study-end-gate.test.js는 실제
-// server/routes/period-reviews.js를 import하지 않고 쿼리 함수나 흉내낸 라우터로 검증한다.
-// 여기서는 실제 파일을 그대로 로드해 배선(HTTP 메서드·바디 파싱)을 검증한다 — anonymousId를
+// period-reviews.test.js는 실제 라우터 없이 쿼리 함수(period-reviews-query.js)만 검증하고,
+// study-end-gate.test.js는 실제 라우터로 종료 코드 확인 뒤 조회가 열리는 흐름만 본다.
+// 여기서는 실제 파일을 그대로 로드해 단일 API의 배선(HTTP 메서드·바디 파싱)을 검증한다 — anonymousId를
 // 쿼리스트링이 아니라 POST 바디로 받도록 바꾼 변경(연구데이터 보호조치 점검 후속 조치)의 회귀 방지용.
 const require = createRequire(import.meta.url);
 const TEST_DB_PATH = path.join(

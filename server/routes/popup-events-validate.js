@@ -19,10 +19,18 @@ function validatePopupEvent(body) {
     return { code: ERROR_CODES.INVALID_FIELD_VALUE, field: "body" };
   }
 
-  const { anonymousId, openedAt } = body;
+  const { anonymousId, openedAt, eventId } = body;
 
   if (typeof anonymousId !== "string" || !anonymousId.trim()) {
     return { code: ERROR_CODES.MISSING_REQUIRED_FIELD, field: "anonymousId" };
+  }
+  // 멱등 키. 구버전 확장은 보내지 않는다. 문자열이 아닌 값은 DB 바인딩에서 500이 난다
+  if (
+    eventId !== undefined &&
+    eventId !== null &&
+    (typeof eventId !== "string" || !eventId.trim())
+  ) {
+    return { code: ERROR_CODES.INVALID_FIELD_VALUE, field: "eventId" };
   }
   for (const field of COUNT_FIELDS) {
     const value = body[field];

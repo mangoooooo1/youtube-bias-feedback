@@ -1,9 +1,11 @@
 // dd-trace.init()의 env 태그에 반영되도록 .env를 먼저 읽는다
 require("dotenv").config();
 
-// 운영 판정·참여자 인증에 필요한 값이 비면 포트를 열기 전에 멈춘다. [Error] 줄은 오류 감시가 바로 알린다
+// 운영 판정·참여자 인증에 필요한 값이 비면 포트를 열기 전에 멈춘다. [Error] 줄은 오류 감시가 바로 알린다.
+// cluster 워커로 떠도 멈춘다. 이때는 PM2가 줄을 받기 전에 끝나므로 헬스 체크가 잡는다
 const startupProblems = require("./startup-check").findStartupProblems(
   process.env,
+  { isClusterWorker: require("node:cluster").isWorker },
 );
 if (startupProblems.length > 0) {
   for (const problem of startupProblems) {

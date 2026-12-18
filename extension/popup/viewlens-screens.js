@@ -192,7 +192,7 @@ function bindOnboarding(root, onSubmit) {
 // ── Today ─────────────────────────────────────────────────────────────────────
 
 // 실제 LLM 리뷰인지(플레이스홀더·빈 값 제외) — feedbackViewed 판정용.
-// popup·Studio 양쪽에서 쓰이므로(Studio는 viewlens-popup.js를 로드하지 않음) 여기 둔다.
+// popup·Studio 양쪽의 화면 코드가 쓰므로 여기 둔다.
 const POPUP_PLACEHOLDER_REVIEWS = new Set([
   "시청 패턴을 분석하고 있어요. 잠시 후 시청 분석이 업데이트돼요.",
 ]);

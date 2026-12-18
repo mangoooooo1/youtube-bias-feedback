@@ -8,20 +8,22 @@
  * 참여자가 손으로 입력하므로 헷갈리는 I·L·O는 뺀다.
  *
  * 코드 원본은 콘솔에 출력하지 않는다(터미널 기록에 남지 않도록). 이미 있는 파일은 덮어쓰지 않는다 —
- * 참여자에게 나눠준 명단을 실수로 날리지 않기 위함. codes.csv는 .gitignore 대상이다.
+ * 참여자에게 나눠준 명단을 실수로 날리지 않기 위함. 출력 경로(--out)는 꼭 주어야 하고 저장소 밖이어야 한다 —
+ * 평문 코드가 작업 폴더에 남거나 커밋되지 않도록.
  * 연구자 확인용 코드도 같은 형식으로 만들어 TEST-EXP/TEST-CON 그룹으로 명단에 넣는다.
  *
- *   node server/scripts/generate-codes.js --exp 20 --con 20 [--test-exp 1 --test-con 1] [--out server/codes.csv]
+ *   node server/scripts/generate-codes.js --exp 20 --con 20 [--test-exp 1 --test-con 1] --out ~/codes/<이름>/codes.csv
  */
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { isInsideRepo } = require("./assign-groups");
 
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH = 4;
 const CODE_SPACE = CODE_CHARS.length ** CODE_LENGTH;
 const PREFIX = "VL";
-const DEFAULT_OUT = path.join(__dirname, "..", "codes.csv");
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
 // 명단에 쓸 수 있는 그룹. seed-codes.js가 같은 목록으로 명단을 검증한다
 const CODE_GROUPS = ["EXP", "CON", "TEST-EXP", "TEST-CON"];
 
@@ -76,6 +78,27 @@ function writeCodesFile(file, rows) {
   fs.writeFileSync(file, `${toCsv(rows)}\n`, { flag: "wx" });
 }
 
+/**
+ * 출력 경로가 주어졌고, 그 폴더가 있으며 저장소 밖인지 확인한다. 아니면 쓰기 전에 멈춘다.
+ * 파일은 아직 없으므로 폴더의 실제 경로(정션·subst 해석)로 판단한다.
+ */
+function checkOutPath(out, repoRoot = REPO_ROOT) {
+  if (!out) {
+    throw new Error(
+      "--out으로 저장소 밖 출력 경로를 지정하세요(예: ~/codes/<이름>/codes.csv).",
+    );
+  }
+  const dir = path.dirname(out);
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+    throw new Error(`출력 폴더가 없습니다: ${dir}`);
+  }
+  if (isInsideRepo(repoRoot, dir)) {
+    throw new Error(
+      `저장소 안에는 쓰지 않습니다(평문 코드가 커밋되지 않도록 저장소 밖 폴더를 쓰세요): ${out}`,
+    );
+  }
+}
+
 // 인자 이름 → args 키. --exp·--con은 필수, TEST 그룹은 생략하면 0개
 const COUNT_ARGS = {
   "--exp": "exp",
@@ -85,7 +108,7 @@ const COUNT_ARGS = {
 };
 
 function parseArgs(argv) {
-  const args = { exp: NaN, con: NaN, testExp: 0, testCon: 0, out: DEFAULT_OUT };
+  const args = { exp: NaN, con: NaN, testExp: 0, testCon: 0, out: null };
   for (let i = 0; i < argv.length; i += 2) {
     const [key, value] = [argv[i], argv[i + 1]];
     if (!(key in COUNT_ARGS) && key !== "--out") {
@@ -108,6 +131,7 @@ function parseArgs(argv) {
 if (require.main === module) {
   try {
     const args = parseArgs(process.argv.slice(2));
+    checkOutPath(args.out);
     const rows = generateCodes(args);
     writeCodesFile(args.out, rows);
     console.log(
@@ -121,7 +145,7 @@ if (require.main === module) {
     } else {
       console.error(err.message);
       console.error(
-        "사용법: node server/scripts/generate-codes.js --exp 20 --con 20 [--test-exp 1 --test-con 1] [--out server/codes.csv]",
+        "사용법: node server/scripts/generate-codes.js --exp 20 --con 20 [--test-exp 1 --test-con 1] --out ~/codes/<이름>/codes.csv",
       );
     }
     process.exitCode = 1;
@@ -132,6 +156,7 @@ module.exports = {
   generateCodes,
   toCsv,
   writeCodesFile,
+  checkOutPath,
   parseArgs,
   CODE_CHARS,
   CODE_SPACE,

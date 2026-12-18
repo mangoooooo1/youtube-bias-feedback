@@ -16,12 +16,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// server/test/routes/sessions.test.js는 실제 server/routes/sessions.js를 import하지 않고
-// 동일 로직을 흉내 낸 테스트 전용 라우터(buildTestRouter)로 검증한다. sessions.js 자체의
-// 배선(라우트 등록, require 순서, module.exports)은 그 테스트로는 실행되지 않는다.
-// 여기서는 실제 파일을 그대로 로드해 그 배선까지 검증한다. server/db.js가 모듈 최상단에서
-// 실제 암호화 DB를 여는 문제(위 파일 참고)는 DB_PATH를 임시 파일로 오버라이드해 피한다.
-// 운영 DB 파일을 열 위험 없이 실제 sessions.js를 그대로 require할 수 있다.
+// 세션 라우트의 응답 코드·참여자 확인·소유권은 이 파일에서 실제 server/routes/sessions.js를
+// 그대로 불러와 검증한다. 저장 함수(insertSession·recordFeedbackTimestamp)의 값 변환과
+// 분기는 sessions-store.test.js가 함수를 직접 불러 본다.
+// server/db.js는 모듈 최상단에서 실제 암호화 DB를 열기 때문에 DB_PATH를 임시 파일로
+// 바꿔 둔다. 운영 DB 파일을 열 위험 없이 실제 sessions.js를 그대로 require할 수 있다.
 const require = createRequire(import.meta.url);
 const TEST_DB_PATH = path.join(
   os.tmpdir(),
@@ -326,6 +325,59 @@ describe("실제 server/routes/sessions.js 라우터 배선", () => {
           .prepare(`SELECT ${column} AS at FROM sessions WHERE sessionId = ?`)
           .get("wiring-s1").at,
       ).toBeNull();
+    },
+  );
+
+  // 참여자 확인 미들웨어가 이 라우트에 걸려 있어야 나는 응답이다
+  it.each(["feedback-viewed", "feedback-confirmed"])(
+    "PATCH /api/sessions/:sessionId/%s — anonymousId가 없으면 400이다",
+    async (route) => {
+      await request(app).post("/api/sessions").send(basePayload());
+      const res = await request(app)
+        .patch(`/api/sessions/wiring-s1/${route}`)
+        .send({});
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("MISSING_REQUIRED_FIELD");
+    },
+  );
+
+  it.each(["feedback-viewed", "feedback-confirmed"])(
+    "PATCH /api/sessions/:sessionId/%s — 등록된 참여자라도 세션이 없으면 404다",
+    async (route) => {
+      const res = await request(app)
+        .patch(`/api/sessions/no-such-session/${route}`)
+        .send({ anonymousId: "wiring-user" });
+
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("NOT_FOUND");
+      expect(res.body.message).toBe("세션을 찾을 수 없습니다.");
+    },
+  );
+
+  it.each([
+    ["feedback-viewed", "feedbackViewedAt"],
+    ["feedback-confirmed", "feedbackConfirmedAt"],
+  ])(
+    "PATCH /api/sessions/:sessionId/%s — 이미 기록된 시각은 다시 보내도 덮어쓰지 않는다",
+    async (route, column) => {
+      await request(app).post("/api/sessions").send(basePayload());
+      const earlier = "2026-08-13T00:20:00.000Z";
+      db.prepare(`UPDATE sessions SET ${column} = ? WHERE sessionId = ?`).run(
+        earlier,
+        "wiring-s1",
+      );
+
+      const res = await request(app)
+        .patch(`/api/sessions/wiring-s1/${route}`)
+        .send({ anonymousId: "wiring-user" });
+
+      expect(res.status).toBe(200);
+      expect(
+        db
+          .prepare(`SELECT ${column} AS at FROM sessions WHERE sessionId = ?`)
+          .get("wiring-s1").at,
+      ).toBe(earlier);
     },
   );
 
