@@ -1,7 +1,9 @@
-# 연구 서버 nginx 사이트 설정 사본(2026-12-17 서버와 대조). example.com 자리에 도메인을 넣는다.
+# 연구 서버 nginx 사이트 설정 사본(2026-12-18 서버와 대조). example.com 자리에 도메인을 넣는다.
 # 사용법과 새 서버에서 인증서를 처음 받는 순서는 같은 폴더 README.md.
+# 접근 로그 형식 noquery는 nginx-noquery-log.conf.example(conf.d)에 있어 이 파일보다 먼저 넣는다.
 server {
     server_name example.com;
+    access_log /var/log/nginx/access.log noquery;
     location / {
         proxy_pass http://localhost:3000;
         proxy_set_header Host $host;
@@ -23,6 +25,7 @@ server {
 
     listen 80;
     server_name example.com;
+    access_log /var/log/nginx/access.log noquery;
     return 404; # managed by Certbot
 
 

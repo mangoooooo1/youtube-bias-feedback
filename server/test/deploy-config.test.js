@@ -74,6 +74,38 @@ describe("server/deploy 설정 사본", () => {
     expect(agent).toContain(`path: ${PM2_LOG_DIR}/${app.name}-out.log`);
   });
 
+  it("배포는 server/.env에 처음 쓰기 전에 권한을 600으로 만든다", () => {
+    const workflow = readFileSync(
+      path.join(REPO, ".github", "workflows", "deploy-server.yml"),
+      "utf8",
+    );
+    const chmod = workflow.search(
+      /^\s*touch server\/\.env && chmod 600 server\/\.env\s*$/m,
+    );
+    const firstWrite = workflow.search(/>>?\s*server\/\.env\b/);
+    expect(chmod).toBeGreaterThan(-1);
+    expect(firstWrite).toBeGreaterThan(chmod);
+  });
+
+  it("nginx 사본은 모든 server 블록을 쿼리 없는 noquery 형식으로 기록한다", () => {
+    const format = read("nginx-noquery-log.conf.example")
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith("#"))
+      .join("\n");
+    expect(format).toMatch(/^log_format noquery '/m);
+    // 요청 줄 전체·원래 주소·쿼리 변수는 쿼리를, Referer는 다른 주소와 그 쿼리를 담는다
+    expect(format).not.toMatch(
+      /\$(?:request|request_uri|args|query_string|arg_\w+|http_referer)\b/,
+    );
+
+    const site = read("nginx.conf.example");
+    const servers = site.split(/^server\s*\{/m).slice(1);
+    expect(servers.length).toBeGreaterThan(0);
+    for (const block of servers) {
+      expect(block).toMatch(/^\s*access_log \S+ noquery;/m);
+    }
+  });
+
   it("핑 주소·API 키·IP 주소·실제 도메인을 적지 않는다", () => {
     for (const name of readdirSync(DEPLOY)) {
       const text = read(name);
