@@ -99,4 +99,19 @@ function errorHandler(err, req, res, _next) {
   return fail(res, status, code, message, err.detail || null);
 }
 
-module.exports = { success, fail, errorHandler, ERROR_CODES };
+/**
+ * 어느 라우트에도 맞지 않은 요청을 Express 기본 HTML 대신 공통 JSON 형식의 404로 응답한다.
+ * @param {import("express").Request} _req - 사용하지 않음
+ * @param {import("express").Response} res - Express 응답 객체
+ * @returns {import("express").Response} fail()이 반환한 응답 객체
+ */
+function notFoundHandler(_req, res) {
+  return fail(
+    res,
+    404,
+    ERROR_CODES.NOT_FOUND,
+    "요청한 경로를 찾을 수 없습니다.",
+  );
+}
+
+module.exports = { success, fail, errorHandler, notFoundHandler, ERROR_CODES };

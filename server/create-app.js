@@ -2,7 +2,11 @@
 // 라우터가 불러오는 시점에 SQL을 준비하므로 initializeDB() 뒤에 호출해야 한다.
 
 const express = require("express");
-const { success, errorHandler } = require("./middleware/responseHandler");
+const {
+  success,
+  errorHandler,
+  notFoundHandler,
+} = require("./middleware/responseHandler");
 const { createCorsPolicy } = require("./middleware/corsPolicy");
 const { createAccessLog } = require("./middleware/accessLog");
 const { db } = require("./db");
@@ -42,6 +46,7 @@ function createApp() {
     app.use(mountPath, router);
   }
 
+  app.use(notFoundHandler);
   app.use(errorHandler);
 
   return app;
