@@ -141,20 +141,32 @@ describe("createApp — 라우터 마운트", () => {
 });
 
 describe("createApp — 접근 로그·오류 처리 순서", () => {
+  // Express 기본 404(HTML) 대신 공통 실패 형식의 JSON으로 응답한다
+  function expectJsonNotFound(res) {
+    expect(res.status).toBe(404);
+    expect(res.headers["content-type"]).toMatch(/^application\/json/);
+    expect(res.body).toEqual({
+      success: false,
+      message: "요청한 경로를 찾을 수 없습니다.",
+      code: "NOT_FOUND",
+      detail: null,
+    });
+  }
+
   it.each(MOUNT_PATHS)(
-    "%s 아래의 없는 경로는 404이고 [access]로 기록된다(감시 목록 = 마운트 목록)",
+    "%s 아래의 없는 경로는 JSON 404이고 [access]로 기록된다(감시 목록 = 마운트 목록)",
     async (mountPath) => {
       const res = await request(app).get(`${mountPath}/__no_such__`);
-      expect(res.status).toBe(404);
+      expectJsonNotFound(res);
       expect(await accessLines()).toEqual([
         `[access] GET ${mountPath}/__no_such__ 404`,
       ]);
     },
   );
 
-  it("마운트 밖 경로는 404이고 [access-other]로 기록된다", async () => {
+  it("마운트 밖 경로는 JSON 404이고 [access-other]로 기록된다", async () => {
     const res = await request(app).get("/no-such-path");
-    expect(res.status).toBe(404);
+    expectJsonNotFound(res);
     expect(await accessLines()).toEqual([
       "[access-other] GET /no-such-path 404",
     ]);

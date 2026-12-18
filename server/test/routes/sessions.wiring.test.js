@@ -276,6 +276,30 @@ describe("실제 server/routes/sessions.js 라우터 배선", () => {
     expect(db.prepare("SELECT COUNT(*) AS c FROM sessions").get().c).toBe(0);
   });
 
+  it("POST /api/sessions — 프로덕션에서 DB 오류로 500이면 응답에 SQLite 원문이 없고 로그에만 남는다", async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const { res, logs } = await withFailingWrite(
+        "BEFORE INSERT ON sessions",
+        () => request(app).post("/api/sessions").send(basePayload()),
+      );
+
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({
+        success: false,
+        message: "서버 오류가 발생했습니다.",
+        code: "INTERNAL_SERVER_ERROR",
+        detail: null,
+      });
+      expect(logs).toContainEqual(
+        expect.stringMatching(/^\[Error\] .*: injected/),
+      );
+    } finally {
+      process.env.NODE_ENV = originalNodeEnv;
+    }
+  });
+
   it("PATCH /api/sessions/:sessionId/feedback-viewed — 실제 파일에 라우트가 등록돼 응답한다", async () => {
     await request(app).post("/api/sessions").send(basePayload());
     const res = await request(app)
@@ -833,6 +857,42 @@ describe("POST /api/sessions — 오늘 누적 리뷰 생성·자격 게이팅",
     expect(res.body.data.todayReview).not.toBeNull();
     expect(typeof res.body.data.todayReview.review).toBe("string");
     expect(res.body.data.todayReview.review.length).toBeGreaterThan(0);
+  });
+
+  it("응답의 오늘 리뷰에는 화면이 쓰는 다섯 칸만 실리고 LLM 상태·프롬프트 버전 같은 운영 값은 빠진다", async () => {
+    db.prepare(
+      "INSERT INTO participants (anonymousId, group_code, installDate) VALUES (?, ?, ?)",
+    ).run("exp-fields", "EXP", "2020-01-01T00:00:00+09:00");
+    insertTodayVideos("exp-fields", "exp-fields-s1");
+
+    const res = await request(app)
+      .post("/api/sessions")
+      .send(
+        basePayload({
+          anonymousId: "exp-fields",
+          sessionId: "exp-fields-s1",
+          endTime: new Date().toISOString(),
+        }),
+      );
+
+    expect(res.status).toBe(200);
+    const stored = db
+      .prepare(
+        "SELECT reviewDate, review, reviewTopic, source, generatedAt FROM today_reviews WHERE anonymousId = ?",
+      )
+      .get("exp-fields");
+    expect(res.body.data.todayReview).toEqual(stored);
+    // 응답에서 빠진 운영 값은 세션 행에는 그대로 남는다
+    expect(
+      db
+        .prepare(
+          "SELECT llmStatus, promptVersion FROM sessions WHERE sessionId = ?",
+        )
+        .get("exp-fields-s1"),
+    ).toEqual({
+      llmStatus: expect.any(String),
+      promptVersion: expect.any(String),
+    });
   });
 
   it("EXP라도 베이스라인 기간 중이면 응답에 오늘 리뷰가 없다(텍스트 자체가 안 실림)", async () => {

@@ -55,6 +55,7 @@ function fail(
 
 /**
  * Express 에러 핸들링 미들웨어. err에 담긴 status/code/message/detail을 fail() 응답으로 변환한다.
+ * production의 5xx는 code·message도 기본값으로 바꿔 보내고, 원문은 서버 로그에만 남긴다.
  * next는 사용하지 않지만 Express가 인자 개수(4개)로 에러 핸들러 미들웨어를 판별하므로 시그니처에서 제거할 수 없다.
  * @param {Error & { status?: number, code?: string, detail?: * }} err - 발생한 에러 객체
  * @param {import("express").Request} req - Express 요청 객체
@@ -87,10 +88,30 @@ function errorHandler(err, req, res, _next) {
     );
   }
 
+  // 5xx는 예상하지 못한 오류(SQLite 등)라 원문에 테이블·칸 이름이 들어갈 수 있다
+  if (status >= 500 && process.env.NODE_ENV === "production") {
+    return fail(res, status);
+  }
+
   const code = err.code || ERROR_CODES.INTERNAL_SERVER_ERROR;
   const message = err.message || "서버 오류가 발생했습니다.";
 
   return fail(res, status, code, message, err.detail || null);
 }
 
-module.exports = { success, fail, errorHandler, ERROR_CODES };
+/**
+ * 어느 라우트에도 맞지 않은 요청을 Express 기본 HTML 대신 공통 JSON 형식의 404로 응답한다.
+ * @param {import("express").Request} _req - 사용하지 않음
+ * @param {import("express").Response} res - Express 응답 객체
+ * @returns {import("express").Response} fail()이 반환한 응답 객체
+ */
+function notFoundHandler(_req, res) {
+  return fail(
+    res,
+    404,
+    ERROR_CODES.NOT_FOUND,
+    "요청한 경로를 찾을 수 없습니다.",
+  );
+}
+
+module.exports = { success, fail, errorHandler, notFoundHandler, ERROR_CODES };

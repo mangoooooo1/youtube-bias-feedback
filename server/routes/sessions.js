@@ -27,6 +27,17 @@ const { aggregateViewing } = require("../pipeline/viewing-aggregate");
 const router = express.Router();
 
 /**
+ * 응답에 실을 오늘 리뷰. 생성 결과에는 세션 행에 남길 운영 값(LLM 상태·프롬프트 버전 등)도
+ * 들어 있어, 화면이 쓰는 칸만 골라 참여자 기기에 남지 않게 한다.
+ * @param {object} generated - generateAndStoreTodayReview 반환값
+ * @returns {{reviewDate: string, review: string, reviewTopic: string, source: string, generatedAt: string}}
+ */
+function toTodayReviewResponse(generated) {
+  const { reviewDate, review, reviewTopic, source, generatedAt } = generated;
+  return { reviewDate, review, reviewTopic, source, generatedAt };
+}
+
+/**
  * categoryId가 전부 해소된 뒤 호출한다. 클릭성 이탈(오클릭) 영상을 걸러낸 1차 지표
  * (영상 개수 가중)와, 같은 필터를 통과한 영상들을 실제 시청 시간으로 가중한 보조 지표(weightedEntropy)를 함께 산출한다.
  * watchedSecondsList가 전혀 없는(구버전 확장) 요청은 isValidWatch가 전부 true를 반환해 기존 동작과 동일하게 유지되고, weighted 계열만 "데이터 없음(null)"으로 남는다.
@@ -223,7 +234,7 @@ router.post("/", requireParticipant, async (req, res, next) => {
         );
       }
       if (isTodayReviewEligible(participant)) {
-        todayReview = generated;
+        todayReview = toTodayReviewResponse(generated);
       }
     }
   } catch (err) {
