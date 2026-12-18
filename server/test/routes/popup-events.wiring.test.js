@@ -178,6 +178,18 @@ describe("실제 server/routes/popup-events.js 라우터 배선", () => {
     );
   });
 
+  it("eventId가 문자열이 아니면 500이 아니라 400이고 저장하지 않는다", async () => {
+    const res = await request(app)
+      .post("/api/popup-events")
+      .send(basePayload({ eventId: true }));
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("INVALID_FIELD_VALUE");
+    expect(res.body.detail).toBe("eventId");
+    expect(db.prepare("SELECT COUNT(*) AS c FROM popup_events").get().c).toBe(
+      0,
+    );
+  });
+
   it("eventId 없는 구버전 요청은 dedup 없이 매번 새 행으로 저장된다", async () => {
     const payload = basePayload();
     delete payload.eventId;

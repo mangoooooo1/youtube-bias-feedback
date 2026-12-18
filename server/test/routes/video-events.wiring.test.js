@@ -167,6 +167,19 @@ describe("실제 server/routes/video-events.js 라우터 배선", () => {
     expect(res.body.code).toBe("INVALID_FIELD_VALUE");
   });
 
+  it("POST /api/video-events — videoId가 길이 상한을 넘으면 400이고 저장하지 않는다", async () => {
+    const res = await request(app)
+      .post("/api/video-events")
+      .send(basePayload({ videoId: "v".repeat(65) }));
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("INVALID_FIELD_VALUE");
+    expect(res.body.detail).toBe("videoId");
+    expect(db.prepare("SELECT COUNT(*) AS c FROM video_events").get().c).toBe(
+      0,
+    );
+  });
+
   it("등록되지 않은 경로는 404 — 예기치 않은 라우트가 실수로 노출되지 않았는지 확인", async () => {
     const res = await request(app).get("/api/video-events/no-such-route");
     expect(res.status).toBe(404);

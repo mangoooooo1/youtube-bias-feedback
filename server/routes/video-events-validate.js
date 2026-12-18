@@ -3,6 +3,14 @@
 const { ERROR_CODES } = require("../middleware/responseHandler");
 const { normalizeIsoTimestamp } = require("./iso-timestamp");
 
+// 400을 받은 기록은 확장이 다시 보내지 않으므로, 정상 확장 값은 닿지 않게 넉넉하게 둔다
+const MAX_LENGTHS = {
+  videoId: 64,
+  title: 1000,
+  entryHost: 255,
+  entryPath: 2048,
+};
+
 /**
  * POST /api/video-events 요청 본문을 검증한다.
  * @param {unknown} body - 요청 본문
@@ -107,6 +115,18 @@ function validateVideoEvent(body) {
     };
   }
 
+  // 확장은 제목을 못 읽으면 null로 보낸다
+  const { title } = body;
+  if (title !== undefined && title !== null && typeof title !== "string") {
+    return { code: ERROR_CODES.INVALID_FIELD_VALUE, field: "title" };
+  }
+
+  for (const [field, max] of Object.entries(MAX_LENGTHS)) {
+    if (typeof body[field] === "string" && body[field].length > max) {
+      return { code: ERROR_CODES.INVALID_FIELD_VALUE, field };
+    }
+  }
+
   return null;
 }
 
@@ -171,4 +191,9 @@ function readPlayedSeconds(value) {
     : null;
 }
 
-module.exports = { validateVideoEvent, validateWatchStats, readPlayedSeconds };
+module.exports = {
+  validateVideoEvent,
+  validateWatchStats,
+  readPlayedSeconds,
+  MAX_LENGTHS,
+};

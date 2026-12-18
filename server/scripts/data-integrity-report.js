@@ -12,6 +12,8 @@
  * - 세션 시청 수 불일치: 세션 영상 수 ≠ 기록 수 − 같은 세션 안에서 앞 기록에 이어진 기록 수
  * - 도착 지연: 영상 기록이 시청 뒤 24시간 넘게 지나 서버에 도착했다. 확장의 정체 보고는 같은 서버로 가
  *   전송이 막히면 함께 막히므로, 서버 쪽에서 따로 본다. 도착한 뒤에야 보이므로 기준 시각은 도착 시각이다
+ * - 미래 시청 시각: 시청 시각이 도착보다 1시간 넘게 미래다. PC 시계가 빨라 다른 날짜·기간에 배정될 수 있다.
+ *   기록은 거부하지 않고 여기서 찾는다. 기준 시각은 도착 시각이다
  *
  * 늦게 도착하는 세션·기록을 기다리도록 기준 시각이 하루 지난 것만 센다.
  * 매일 실행하면 각 이상은 "지금 − 2일 ~ 지금 − 1일" 창에서 한 번만 신규로 잡힌다.
@@ -51,9 +53,13 @@ const RUN_INTERVAL_MS = DAY_MS;
 const NEAR_DUPLICATE_MS = 10000;
 // 영상 기록은 볼 때 바로 보내므로, 이보다 늦게 도착하면 전송이 막혔던 것으로 본다
 const LATE_ARRIVAL_MS = DAY_MS;
+// 시청 시각이 도착보다 이만큼 넘게 미래면 PC 시계가 빠른 것으로 본다. 설치일 검사의 미래 허용 폭과 같다
+const FUTURE_WATCHED_MS = 60 * 60 * 1000;
 
-// 저장 형식이 섞여 있어도(오프셋 포함 ISO, datetime('now')) 같은 기준의 ms로 바꾼다. 읽을 수 없으면 NULL
-const toMs = (column) => `(julianday(${column}) - 2440587.5) * 86400000.0`;
+// 저장 형식이 섞여 있어도(오프셋 포함 ISO, datetime('now')) 같은 기준의 ms로 바꾼다. 읽을 수 없으면 NULL.
+// julianday의 소수 오차로 경계 간격(정확히 1시간·10초 등) 판정이 뒤집히지 않게 정수 ms로 반올림한다
+const toMs = (column) =>
+  `ROUND((julianday(${column}) - 2440587.5) * 86400000.0)`;
 
 const sessionKey = (anonymousId, sessionId) => `${anonymousId}\n${sessionId}`;
 
@@ -247,6 +253,25 @@ function findLateArrivals(events) {
 }
 
 /**
+ * 시청 시각이 도착보다 FUTURE_WATCHED_MS 넘게 미래인 영상 기록. 기준 시각은 도착 시각이다.
+ * 시계가 느린 쪽은 전송 지연과 구별할 수 없어 보지 않는다.
+ */
+function findFutureWatchedAt(events) {
+  return events
+    .filter(
+      (e) =>
+        Number.isFinite(e.arrivedMs) &&
+        e.watchedMs - e.arrivedMs > FUTURE_WATCHED_MS,
+    )
+    .map((e) => ({
+      anonymousId: e.anonymousId,
+      sessionId: e.sessionId,
+      aheadMs: e.watchedMs - e.arrivedMs,
+      refMs: e.arrivedMs,
+    }));
+}
+
+/**
  * 기준 시각이 SETTLE_MS 넘게 지난 것만 세고, 그중 직전 실행 이후 창에 든 것을 신규로 센다.
  * 기준 시각을 읽을 수 없는 행(SQLite가 NULL을 돌려준 값 등)은 세지 않는다. null < 숫자는 참이라 따로 막는다.
  * @returns {{total: number, newCount: number, newRows: object[]}}
@@ -271,6 +296,7 @@ const CHECK_LABELS = {
   nearDuplicates: "같은 영상 10초 중복",
   sessionCountMismatches: "세션 시청 수 불일치",
   lateArrivals: "도착 지연 24시간 초과 영상 기록",
+  futureWatchedAt: "시청 시각이 도착보다 1시간 넘게 미래인 영상 기록",
 };
 
 /** 신규 항목 한 줄. 참여자는 지문으로만 적는다. */
@@ -288,6 +314,9 @@ function describeRow(name, row) {
   }
   if (name === "lateArrivals") {
     return `${who} 지연=${(row.delayMs / 3600000).toFixed(1)}시간 도착시각=${at}`;
+  }
+  if (name === "futureWatchedAt") {
+    return `${who} 앞섬=${(row.aheadMs / 3600000).toFixed(1)}시간 도착시각=${at}`;
   }
   if (name.startsWith("missing")) {
     return `${who} 영상 ${row.videoCount}건 기준시각=${at}`;
@@ -323,6 +352,7 @@ function run(db, { now = Date.now() } = {}) {
     nearDuplicates: findNearDuplicates(events),
     sessionCountMismatches: findSessionCountMismatches(events, sessions),
     lateArrivals: findLateArrivals(events),
+    futureWatchedAt: findFutureWatchedAt(events),
   };
   const result = Object.fromEntries(
     Object.entries(checks).map(([name, rows]) => [name, classify(rows, now)]),
@@ -359,6 +389,7 @@ const CHECK_TAGS = {
   nearDuplicates: "near_duplicates",
   sessionCountMismatches: "session_count_mismatches",
   lateArrivals: "late_arrivals",
+  futureWatchedAt: "future_watched_at",
 };
 const ALLOWED_TAGS = { check: new Set(Object.values(CHECK_TAGS)) };
 const GAUGES = {
@@ -417,10 +448,12 @@ module.exports = {
   findNearDuplicates,
   findSessionCountMismatches,
   findLateArrivals,
+  findFutureWatchedAt,
   classify,
   CHECK_LABELS,
   SETTLE_MS,
   RUN_INTERVAL_MS,
   NEAR_DUPLICATE_MS,
   LATE_ARRIVAL_MS,
+  FUTURE_WATCHED_MS,
 };
