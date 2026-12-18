@@ -93,9 +93,9 @@ describe("server/deploy 설정 사본", () => {
       .filter((line) => !line.trimStart().startsWith("#"))
       .join("\n");
     expect(format).toMatch(/^log_format noquery '/m);
-    // 요청 줄 전체·원래 주소·쿼리 변수는 쿼리를 담는다
+    // 요청 줄 전체·원래 주소·쿼리 변수는 쿼리를, Referer는 다른 주소와 그 쿼리를 담는다
     expect(format).not.toMatch(
-      /\$(?:request|request_uri|args|query_string|arg_\w+)\b/,
+      /\$(?:request|request_uri|args|query_string|arg_\w+|http_referer)\b/,
     );
 
     const site = read("nginx.conf.example");
