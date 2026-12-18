@@ -14,18 +14,24 @@
  *
  * 새 데이터 수집이나 본실험 코드 변경 없이 이미 저장된 period_reviews만 읽는다.
  *
- * 사용: node server/scripts/select-interview-candidates.js [topN]
+ * 대상은 EXP·CON이다(TEST는 내부 테스트 자료라 뺀다). 참여자는 지문으로만 출력한다.
+ * 연락할 사람은 지문을 participant-lookup.js에 넣어 찾는다. DB는 읽기 전용으로 연다.
+ *
+ * 사용:
+ *   node server/scripts/select-interview-candidates.js <DB 경로> [topN]
+ *   (DB 경로는 SOURCE_DB_PATH로도 지정 가능. 그러면 첫 인자가 topN이다)
  *   topN 생략 시 3 (면담 가이드의 "상위 2~3명" 상한에 맞춤)
  */
 const fs = require("fs");
 const path = require("path");
+const Database = require("better-sqlite3-multiple-ciphers");
 
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
-const { db, initializeDB } = require("../db");
+const { fingerprint } = require("./fingerprint");
 
 const round3 = (x) => Math.round(x * 1000) / 1000;
-const GROUPS = { EXP: ["EXP", "TEST-EXP"], CON: ["CON", "TEST-CON"] };
+const GROUPS = { EXP: ["EXP"], CON: ["CON"] };
 
 /**
  * CLI 인자로 받은 topN을 검증한다. Number(raw) || 3처럼 느슨하게 받으면 -1(Array.slice의
@@ -34,23 +40,23 @@ const GROUPS = { EXP: ["EXP", "TEST-EXP"], CON: ["CON", "TEST-CON"] };
  * 의도치 않게 기본값 3으로 넘어감), Infinity(JSON.stringify 시 null로 직렬화되어 보고서에
  * topN이 사라짐) 모두를 그대로 통과시켜 버린다 — 이 스크립트는 연구자가 면담 대상자를
  * 뽑는 근거 자료라 "그럴듯하지만 틀린 개수"가 조용히 나오면 안 된다.
- * @param {string|undefined} raw - process.argv[2]
+ * @param {string|undefined} raw - DB 경로 다음 인자
  * @returns {number} 검증된 topN
+ * @throws {Error} 1 이상의 정수가 아닐 때
  */
 function parseTopN(raw) {
   if (raw === undefined) return 3; // 인자 생략 시 기본값(면담 가이드의 "상위 2~3명" 상한)
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0) {
-    console.error(
-      `[interview-candidates] topN은 1 이상의 정수여야 합니다(받은 값: ${JSON.stringify(raw)}). ` +
-        `예: node server/scripts/select-interview-candidates.js 3`,
+    throw new Error(
+      `topN은 1 이상의 정수여야 합니다(받은 값: ${JSON.stringify(raw)}). ` +
+        `예: node server/scripts/select-interview-candidates.js <DB 경로> 3`,
     );
-    process.exit(1);
   }
   return n;
 }
 
-function buildGroupCandidates(selectPeriods, groupCodes, topN) {
+function buildGroupCandidates(db, selectPeriods, groupCodes, topN) {
   const participants = db
     .prepare(
       `SELECT anonymousId FROM participants
@@ -83,7 +89,7 @@ function buildGroupCandidates(selectPeriods, groupCodes, topN) {
         ? last.weightedEntropy - baseline.weightedEntropy
         : null;
     rows.push({
-      anonymousId: p.anonymousId,
+      participant: fingerprint(p.anonymousId),
       rawEntropyChange,
       entropyChange: round3(rawEntropyChange),
       weightedEntropyChange:
@@ -108,34 +114,83 @@ function buildGroupCandidates(selectPeriods, groupCodes, topN) {
   };
 }
 
-function main() {
-  const topN = parseTopN(process.argv[2]);
-  initializeDB();
-
+/** 집단별 변화량 순위와 상위·하위 topN */
+function run(db, { topN, now = new Date() }) {
   const selectPeriods = db.prepare(
     `SELECT periodIndex, isBaseline, entropy, weightedEntropy FROM period_reviews
      WHERE anonymousId = ? ORDER BY periodIndex ASC`,
   );
 
-  const report = {
-    generatedAt: new Date().toISOString(),
+  return {
+    generatedAt: now.toISOString(),
     topN,
     note:
       "자동 확정이 아니라 연구자가 최종 판단할 수 있도록 순위와 근거 수치만 제공한다. " +
       "entropyChange(1차 지표, 영상 개수 가중)로 정렬했고, weightedEntropyChange(2차 지표, " +
       "시청시간 가중)도 함께 보고해 두 기준의 상위/하위 순위가 갈리는 참여자가 있는지 " +
       "대조할 수 있게 한다. eligibleCount가 topN*2보다 적은 그룹은 상위/하위 구간이 겹칠 수 있다.",
-    EXP: buildGroupCandidates(selectPeriods, GROUPS.EXP, topN),
-    CON: buildGroupCandidates(selectPeriods, GROUPS.CON, topN),
+    EXP: buildGroupCandidates(db, selectPeriods, GROUPS.EXP, topN),
+    CON: buildGroupCandidates(db, selectPeriods, GROUPS.CON, topN),
   };
+}
 
-  db.close();
+/** 저장한 파일 경로를 돌려준다. 입력이 잘못되면 exitCode 1로 두고 null */
+function main({
+  argv = process.argv.slice(2),
+  env = process.env,
+  outDir = path.join(__dirname, "output"),
+} = {}) {
+  const args = [...argv];
+  // SOURCE_DB_PATH를 쓰면 첫 인자가 topN이다
+  const dbPath = env.SOURCE_DB_PATH || args.shift();
+  const key = env.DB_ENCRYPTION_KEY;
+  if (!dbPath || !fs.existsSync(dbPath)) {
+    console.error(
+      `[interview-candidates] DB 경로가 없거나 파일이 없습니다: ${dbPath}`,
+    );
+    process.exitCode = 1;
+    return null;
+  }
+  if (!key) {
+    console.error(
+      "[interview-candidates] DB_ENCRYPTION_KEY 환경변수가 필요합니다.",
+    );
+    process.exitCode = 1;
+    return null;
+  }
+  let topN;
+  try {
+    topN = parseTopN(args[0]);
+  } catch (err) {
+    console.error(`[interview-candidates] ${err.message}`);
+    process.exitCode = 1;
+    return null;
+  }
 
-  const outDir = path.join(__dirname, "output");
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  let report;
+  try {
+    db.pragma("cipher = 'sqlcipher'");
+    db.key(Buffer.from(key));
+    report = run(db, { topN });
+  } finally {
+    db.close();
+  }
+
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, `interview-candidates-${Date.now()}.json`);
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
   console.log(`[interview-candidates] 저장됨: ${outPath}`);
+  return outPath;
 }
 
-main();
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    console.error("[interview-candidates] 스크립트 오류:", err.message);
+    process.exitCode = 1;
+  }
+}
+
+module.exports = { parseTopN, run, main };
