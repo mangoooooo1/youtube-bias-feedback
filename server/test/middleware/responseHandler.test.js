@@ -182,6 +182,72 @@ describe("errorHandler", () => {
     consoleSpy.mockRestore();
   });
 
+  it.each([
+    [
+      "status가 없는 SQLite 오류",
+      Object.assign(
+        new Error("UNIQUE constraint failed: participants.anonymousId"),
+        { code: "SQLITE_CONSTRAINT_UNIQUE" },
+      ),
+      500,
+    ],
+    [
+      "status가 붙은 5xx 오류",
+      Object.assign(new Error("database is locked"), {
+        status: 503,
+        code: "SQLITE_BUSY",
+      }),
+      503,
+    ],
+  ])(
+    "프로덕션 환경의 5xx(%s)는 원래 code·message 대신 고정 응답을 보내고 원문은 로그에만 남긴다",
+    (_label, err, status) => {
+      process.env.NODE_ENV = "production";
+      const res = createMockRes();
+      const req = { method: "POST", path: "/api/sessions" };
+      const consoleSpy = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+
+      errorHandler(err, req, res, vi.fn());
+
+      expect(res.status).toHaveBeenCalledWith(status);
+      expect(res.body).toEqual({
+        success: false,
+        message: "서버 오류가 발생했습니다.",
+        code: ERROR_CODES.INTERNAL_SERVER_ERROR,
+        detail: null,
+      });
+      expect(consoleSpy.mock.calls[0][0]).toContain(err.message);
+
+      consoleSpy.mockRestore();
+    },
+  );
+
+  it("프로덕션 환경에서도 4xx는 원래 code·message를 그대로 보낸다", () => {
+    process.env.NODE_ENV = "production";
+    const res = createMockRes();
+    const req = { method: "POST", path: "/api/sessions" };
+    const err = {
+      status: 409,
+      code: "DUPLICATE_SESSION",
+      message: "이미 존재하는 세션입니다.",
+    };
+    const consoleSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    errorHandler(err, req, res, vi.fn());
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.body).toEqual({
+      success: false,
+      message: "이미 존재하는 세션입니다.",
+      code: "DUPLICATE_SESSION",
+      detail: null,
+    });
+
+    consoleSpy.mockRestore();
+  });
+
   it("요청 본문에 anonymousId가 있으면 에러 로그에 함께 남긴다", () => {
     const res = createMockRes();
     const req = {

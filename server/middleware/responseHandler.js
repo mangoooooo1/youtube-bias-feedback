@@ -55,6 +55,7 @@ function fail(
 
 /**
  * Express 에러 핸들링 미들웨어. err에 담긴 status/code/message/detail을 fail() 응답으로 변환한다.
+ * production의 5xx는 code·message도 기본값으로 바꿔 보내고, 원문은 서버 로그에만 남긴다.
  * next는 사용하지 않지만 Express가 인자 개수(4개)로 에러 핸들러 미들웨어를 판별하므로 시그니처에서 제거할 수 없다.
  * @param {Error & { status?: number, code?: string, detail?: * }} err - 발생한 에러 객체
  * @param {import("express").Request} req - Express 요청 객체
@@ -85,6 +86,11 @@ function errorHandler(err, req, res, _next) {
       "요청 본문이 올바른 JSON이 아닙니다.",
       "body",
     );
+  }
+
+  // 5xx는 예상하지 못한 오류(SQLite 등)라 원문에 테이블·칸 이름이 들어갈 수 있다
+  if (status >= 500 && process.env.NODE_ENV === "production") {
+    return fail(res, status);
   }
 
   const code = err.code || ERROR_CODES.INTERNAL_SERVER_ERROR;

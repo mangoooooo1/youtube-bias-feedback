@@ -276,6 +276,30 @@ describe("실제 server/routes/sessions.js 라우터 배선", () => {
     expect(db.prepare("SELECT COUNT(*) AS c FROM sessions").get().c).toBe(0);
   });
 
+  it("POST /api/sessions — 프로덕션에서 DB 오류로 500이면 응답에 SQLite 원문이 없고 로그에만 남는다", async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const { res, logs } = await withFailingWrite(
+        "BEFORE INSERT ON sessions",
+        () => request(app).post("/api/sessions").send(basePayload()),
+      );
+
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({
+        success: false,
+        message: "서버 오류가 발생했습니다.",
+        code: "INTERNAL_SERVER_ERROR",
+        detail: null,
+      });
+      expect(logs).toContainEqual(
+        expect.stringMatching(/^\[Error\] .*: injected/),
+      );
+    } finally {
+      process.env.NODE_ENV = originalNodeEnv;
+    }
+  });
+
   it("PATCH /api/sessions/:sessionId/feedback-viewed — 실제 파일에 라우트가 등록돼 응답한다", async () => {
     await request(app).post("/api/sessions").send(basePayload());
     const res = await request(app)
