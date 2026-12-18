@@ -5,10 +5,10 @@
  * 실험군(EXP)만 대상으로 한다. 대조군은 연구 종료 전까지 피드백을 받지 않으므로
  * "열람 횟수"라는 변수 자체가 존재하지 않는다. TEST-EXP는 내부 테스트 자료라 뺀다.
  *
- * 변화량은 참여자별 베이스라인 기간(period_reviews.isBaseline=1) 대비 가장 마지막으로
- * 완료된 개입기 기간의 entropy/weightedEntropy 차이로 정의한다. weightedEntropy는
- * 오클릭 필터 + 시청시간 가중이 적용된 2차 가설용 지표이므로 둘 다 함께
- * 보고해 1차 지표(entropy)만으로 내린 결론과 갈리는지 대조할 수 있게 한다.
+ * 변화량은 끝난 개입 기간들의 평균에서 기준선 기간(period_reviews.isBaseline=1)들의 평균을 뺀
+ * 값이다. 값이 없는 기간은 평균에서 뺀다. 면담 후보 선정과 같은 정의다(period-entropy-change.js).
+ * weightedEntropy(오클릭 필터 + 시청 시간 가중, 1차 가설 지표)와 entropy(영상 개수 기준,
+ * 보조 지표)를 함께 보고해 두 지표의 결론이 갈리는지 대조할 수 있게 한다.
  *
  * 새 데이터 수집이나 본실험 코드 변경 없이 이미 저장된 sessions.feedbackViewedAt,
  * popup_events.pastDayReviewViews, period_reviews만 읽는다.
@@ -35,9 +35,11 @@ const Database = require("better-sqlite3-multiple-ciphers");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const { fingerprint } = require("./fingerprint");
+const { periodEntropyChange } = require("./period-entropy-change");
 const { kstDateStr } = require("../pipeline/period-boundaries");
 
 const round3 = (x) => Math.round(x * 1000) / 1000;
+const roundOrNull = (x) => (x != null ? round3(x) : null);
 
 /** 피어슨 상관계수. n<2이거나 어느 한쪽 분산이 0이면(변화가 전혀 없는 표본) null을 반환한다. */
 function pearson(xs, ys) {
@@ -98,17 +100,14 @@ function run(db, { now = new Date() } = {}) {
   const rows = [];
   let excludedNoInterventionPeriod = 0;
   for (const p of participants) {
-    const periods = selectPeriods.all(p.anonymousId);
-    const baseline = periods.find((r) => r.isBaseline === 1);
-    const interventionPeriods = periods.filter((r) => r.isBaseline === 0);
-    const lastIntervention =
-      interventionPeriods[interventionPeriods.length - 1];
+    const change = periodEntropyChange(selectPeriods.all(p.anonymousId));
     // 개입기가 아직 한 구간도 끝나지 않은 참여자는 "변화량"을 정의할 수 없어 제외한다
     // (아직 진행 중인 연구에서 당연히 발생 — 실패가 아니라 "표본 아직 미확보"로 기록).
-    if (!baseline || !lastIntervention) {
+    if (!change) {
       excludedNoInterventionPeriod++;
       continue;
     }
+    const { lastIntervention } = change;
 
     // viewCount는 lastIntervention.periodEnd 이전(그날 포함) 열람만 센다.
     const viewCount = selectViewedAt
@@ -122,23 +121,13 @@ function run(db, { now = new Date() } = {}) {
       selectPopupEvents.all(p.anonymousId),
       lastIntervention.periodEnd,
     );
-    const entropyChange =
-      lastIntervention.entropy != null && baseline.entropy != null
-        ? round3(lastIntervention.entropy - baseline.entropy)
-        : null;
-    const weightedEntropyChange =
-      lastIntervention.weightedEntropy != null &&
-      baseline.weightedEntropy != null
-        ? round3(lastIntervention.weightedEntropy - baseline.weightedEntropy)
-        : null;
-
     rows.push({
       participant: fingerprint(p.anonymousId),
       viewCount,
       pastDayViewCount,
       lastInterventionPeriodIndex: lastIntervention.periodIndex,
-      entropyChange,
-      weightedEntropyChange,
+      entropyChange: roundOrNull(change.entropyChange),
+      weightedEntropyChange: roundOrNull(change.weightedEntropyChange),
     });
   }
 
