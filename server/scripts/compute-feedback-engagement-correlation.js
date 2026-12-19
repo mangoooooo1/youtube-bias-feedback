@@ -127,10 +127,16 @@ function run(db, { now = new Date() } = {}) {
       viewCount,
       pastDayViewCount,
       lastInterventionPeriodIndex: lastIntervention.periodIndex,
-      entropyChange: roundOrNull(change.entropyChange),
-      weightedEntropyChange: roundOrNull(change.weightedEntropyChange),
+      entropyChange: change.entropyChange,
+      weightedEntropyChange: change.weightedEntropyChange,
     });
   }
+  // 상관은 반올림 전 값으로 계산하고, 출력 행만 반올림한다
+  const toPublic = (r) => ({
+    ...r,
+    entropyChange: roundOrNull(r.entropyChange),
+    weightedEntropyChange: roundOrNull(r.weightedEntropyChange),
+  });
 
   const withEntropyChange = rows.filter((r) => r.entropyChange != null);
   const withWeightedChange = rows.filter(
@@ -177,7 +183,7 @@ function run(db, { now = new Date() } = {}) {
         ),
       },
     },
-    rows,
+    rows: rows.map(toPublic),
   };
 }
 
