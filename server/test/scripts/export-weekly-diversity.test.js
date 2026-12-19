@@ -1,8 +1,15 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import Database from "better-sqlite3-multiple-ciphers";
 import {
   computePeriodExport,
   run,
+  encryptExport,
+  decryptExport,
+  main,
+  EXPORT_FORMAT,
 } from "../../scripts/export-weekly-diversity.js";
 import {
   VARIANTS,
@@ -117,9 +124,14 @@ describe("computePeriodExport — 기간 하나의 값", () => {
 /**
  * 참여자·영상 기록으로 메모리 DB를 만든다.
  * 참여자 [ID, 집단, 설치일, 참여 코드(없으면 null)], 기록 [ID, 영상, 시각, 시청 초(기본 100)]
+ * file·key를 주면 암호화 DB 파일로 만든다.
  */
-function makeDb(participants, events) {
-  const db = new Database(":memory:");
+function makeDb(participants, events, { file = ":memory:", key } = {}) {
+  const db = new Database(file);
+  if (key) {
+    db.pragma("cipher = 'sqlcipher'");
+    db.key(Buffer.from(key));
+  }
   db.exec(`
     CREATE TABLE participants (anonymousId TEXT, group_code TEXT, installDate TEXT, participantCode TEXT);
     CREATE TABLE video_events (
@@ -402,5 +414,172 @@ describe("run — 한 사람 단위(두 기기·차수)", () => {
       [],
     );
     expect(() => run(db, { now })).toThrow("지문이 겹치는");
+  });
+});
+
+describe("encryptExport / decryptExport — 반출 파일 암호화", () => {
+  const KEY = "test-key";
+  const report = {
+    note: "한글 메모",
+    rows: [{ participant: "abcdef0123", weightedEntropy: 1.5 }],
+  };
+
+  it("풀면 원래 리포트와 같다 — 한글도 그대로다", () => {
+    expect(decryptExport(encryptExport(report, KEY), KEY)).toEqual(report);
+  });
+
+  it("봉투에는 형식·키 설정·암호문만 있고 평문 내용은 없다", () => {
+    const text = encryptExport(report, KEY);
+    const box = JSON.parse(text);
+    expect(Object.keys(box)).toEqual([
+      "format",
+      "kdf",
+      "cipher",
+      "iv",
+      "tag",
+      "ciphertext",
+    ]);
+    expect(box.format).toBe(EXPORT_FORMAT);
+    expect(box.kdf).toEqual({
+      name: "scrypt",
+      N: 16384,
+      r: 8,
+      p: 1,
+      salt: expect.any(String),
+    });
+    expect(box.cipher).toBe("aes-256-gcm");
+    expect(Buffer.from(box.iv, "base64")).toHaveLength(12);
+    expect(Buffer.from(box.tag, "base64")).toHaveLength(16);
+    expect(text).not.toContain("abcdef0123");
+    expect(text).not.toContain("weightedEntropy");
+    expect(text).not.toContain("한글");
+  });
+
+  it("같은 리포트도 암호화할 때마다 솔트·IV·암호문이 다르다", () => {
+    const a = JSON.parse(encryptExport(report, KEY));
+    const b = JSON.parse(encryptExport(report, KEY));
+    expect(a.kdf.salt).not.toBe(b.kdf.salt);
+    expect(a.iv).not.toBe(b.iv);
+    expect(a.ciphertext).not.toBe(b.ciphertext);
+  });
+
+  it("키가 틀리면 풀리지 않는다", () => {
+    const text = encryptExport(report, KEY);
+    expect(() => decryptExport(text, "wrong-key")).toThrow();
+  });
+
+  it("암호문이 바뀌거나 인증 태그가 잘리면 풀리지 않는다", () => {
+    const box = JSON.parse(encryptExport(report, KEY));
+    const ciphertext = Buffer.from(box.ciphertext, "base64");
+    ciphertext[0] ^= 1;
+    expect(() =>
+      decryptExport(
+        JSON.stringify({ ...box, ciphertext: ciphertext.toString("base64") }),
+        KEY,
+      ),
+    ).toThrow();
+    const shortTag = Buffer.from(box.tag, "base64").subarray(0, 8);
+    expect(() =>
+      decryptExport(
+        JSON.stringify({ ...box, tag: shortTag.toString("base64") }),
+        KEY,
+      ),
+    ).toThrow();
+  });
+
+  it("형식이 다른 파일은 풀지 않는다", () => {
+    const box = JSON.parse(encryptExport(report, KEY));
+    expect(() =>
+      decryptExport(JSON.stringify({ ...box, format: "other" }), KEY),
+    ).toThrow("주 단위 반출 파일 형식이 아닙니다");
+    expect(() =>
+      decryptExport(JSON.stringify({ ...box, cipher: "aes-128-gcm" }), KEY),
+    ).toThrow("주 단위 반출 파일 형식이 아닙니다");
+  });
+});
+
+describe("main — 암호화 DB로 실행해 암호화 파일로 저장", () => {
+  const KEY = "test-key";
+  let dir;
+  let dbPath;
+  let outDir;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "weekly-export-"));
+    dbPath = path.join(dir, "test.db");
+    outDir = path.join(dir, "out");
+    makeDb(
+      [["anon-1", "CON", INSTALL, "VL-ONE1"]],
+      [["anon-1", "v10", atDay(0)]],
+      { file: dbPath, key: KEY },
+    ).close();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const save = (argv = [dbPath], env = { DB_ENCRYPTION_KEY: KEY }) =>
+    main({ argv, env, outDir });
+
+  it("암호화한 파일 하나만 저장하고, 풀면 같은 시각으로 run을 돌린 결과와 같다", () => {
+    const outPath = save();
+    expect(outPath).toMatch(/weekly-diversity-\d+\.json\.enc$/);
+    expect(fs.readdirSync(outDir)).toEqual([path.basename(outPath)]);
+
+    const report = decryptExport(fs.readFileSync(outPath, "utf8"), KEY);
+    const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    db.pragma("cipher = 'sqlcipher'");
+    db.key(Buffer.from(KEY));
+    const expected = run(db, {
+      groups: DEFAULT_GROUPS,
+      now: new Date(report.generatedAt),
+    });
+    db.close();
+    expect(report).toEqual(expected);
+    // 설치일이 오래전이라 모든 기간이 끝났다
+    expect(report.rows).toHaveLength(TOTAL_PERIODS);
+    expect(report.rows[0].validCount).toBe(1);
+  });
+
+  it("저장한 파일에 지문·원본 ID·참여 코드·칸 이름 같은 평문이 없다", () => {
+    const text = fs.readFileSync(save(), "utf8");
+    expect(text).not.toContain(fingerprint("anon-1"));
+    expect(text).not.toContain("anon-1");
+    expect(text).not.toContain("VL-ONE1");
+    expect(text).not.toContain("weightedEntropy");
+  });
+
+  it("콘솔에는 참여자 수·기간 행 수와 저장 경로만 낸다", () => {
+    save();
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining(`참여자 1명, 기간 ${TOTAL_PERIODS}행`),
+    );
+    expect(console.log.mock.calls.flat().join("\n")).not.toContain("anon-1");
+  });
+
+  it("그룹을 넘기면 그 그룹만 낸다", () => {
+    const report = decryptExport(
+      fs.readFileSync(save([dbPath, "EXP"]), "utf8"),
+      KEY,
+    );
+    expect(report.groups).toEqual(["EXP"]);
+    expect(report.participants).toEqual([]);
+  });
+
+  it("DB 파일이 없거나 키가 없으면 아무것도 저장하지 않고 실패로 끝난다", () => {
+    expect(save([path.join(dir, "none.db")])).toBeNull();
+    expect(process.exitCode).toBe(1);
+    process.exitCode = undefined;
+    expect(save([], { SOURCE_DB_PATH: dbPath })).toBeNull();
+    expect(process.exitCode).toBe(1);
+    expect(fs.existsSync(outDir)).toBe(false);
+  });
+
+  it("DB 키가 틀리면 멈추고 출력 폴더를 만들지 않는다", () => {
+    expect(() => save([dbPath], { DB_ENCRYPTION_KEY: "wrong-key" })).toThrow();
+    expect(fs.existsSync(outDir)).toBe(false);
   });
 });
