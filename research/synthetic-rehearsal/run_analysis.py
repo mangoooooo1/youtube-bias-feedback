@@ -158,13 +158,14 @@ def compute_period_diversity(video_events: pd.DataFrame) -> pd.DataFrame:
 
 
 def entropy_trend_mixed_anova(period_diversity: pd.DataFrame, value_col: str) -> pd.DataFrame:
-    """[2차 가설] 집단×기간(3수준) 혼합분산분석. 결측(weightedEntropy None) 참여자는
-    pingouin이 처리 못 하므로 완전 사례(complete case)만 사용하고, 제외 수를 함께 보고한다.
+    """[2차 가설] 집단×기간(데이터에 있는 기간 수만큼의 수준) 혼합분산분석. 결측(weightedEntropy
+    None) 참여자는 pingouin이 처리 못 하므로 완전 사례(complete case)만 사용하고, 제외 수를 함께 보고한다.
     """
+    n_periods = period_diversity["periodIndex"].nunique()
     complete_ids = (
         period_diversity.dropna(subset=[value_col])
         .groupby("anonymousId")
-        .filter(lambda g: len(g) == 3)["anonymousId"]
+        .filter(lambda g: len(g) == n_periods)["anonymousId"]
         .unique()
     )
     excluded = period_diversity["anonymousId"].nunique() - len(complete_ids)
@@ -187,7 +188,26 @@ def save_markdown_table(df: pd.DataFrame, path: str, title: str):
         f.write("\n")
 
 
-def save_figures(scores: pd.DataFrame, period_diversity: pd.DataFrame, out_dir: str):
+def _span(periods: list) -> str:
+    return f"{periods[0]}" if len(periods) == 1 else f"{periods[0]}-{periods[-1]}"
+
+
+def period_axis_label(video_events: pd.DataFrame) -> str:
+    """추세 그림 x축 이름. 베이스라인 기간은 시청 로그의 isBaseline으로 정한다."""
+    if "isBaseline" not in video_events.columns:
+        return "기간"
+    periods = sorted(video_events["periodIndex"].unique())
+    baseline = sorted(video_events.loc[video_events["isBaseline"] == 1, "periodIndex"].unique())
+    intervention = [p for p in periods if p not in baseline]
+    parts = [f"{_span(baseline)}=베이스라인"] if baseline else []
+    if intervention:
+        parts.append(f"{_span(intervention)}=개입")
+    return f"기간({', '.join(parts)})"
+
+
+def save_figures(
+    scores: pd.DataFrame, period_diversity: pd.DataFrame, out_dir: str, period_label: str
+):
     # 그림 1: 구성개념별 EXP/CON × pre/post 평균
     fig, ax = plt.subplots(figsize=(9, 4.5))
     summary = scores.groupby(["construct", "group", "timepoint"])["score"].mean().reset_index()
@@ -205,11 +225,11 @@ def save_figures(scores: pd.DataFrame, period_diversity: pd.DataFrame, out_dir: 
     for group, style in (("EXP", "o-"), ("CON", "s--")):
         sub = trend[trend.group == group]
         ax.plot(sub.periodIndex, sub.weightedEntropy, style, label=group)
-    ax.set_xlabel("기간(1=베이스라인, 2-3=개입)")
+    ax.set_xlabel(period_label)
     ax.set_ylabel("시청시간 가중 엔트로피 평균")
     ax.set_title("기간별 시간 가중 다양성 추세")
     ax.legend()
-    ax.set_xticks([1, 2, 3])
+    ax.set_xticks(sorted(trend.periodIndex.unique()))
     fig.tight_layout()
     fig.savefig(os.path.join(out_dir, "fig2_entropy_trend.png"), dpi=120)
     plt.close(fig)
@@ -258,9 +278,10 @@ def main():
         report_path,
         "4a. 기간별 다양성 지표 기술통계(집단 평균)",
     )
+    n_periods = period_diversity["periodIndex"].nunique()
     with open(report_path, "a", encoding="utf-8") as f:
         f.write(
-            f"\n완전사례(3개 기간 모두 weightedEntropy 있음): {len(participants) - excluded_n}"
+            f"\n완전사례({n_periods}개 기간 모두 weightedEntropy 있음): {len(participants) - excluded_n}"
             f"/{len(participants)}명 (제외 {excluded_n}명)\n"
         )
     save_markdown_table(
@@ -274,7 +295,7 @@ def main():
         "4c. 비교: 집단×기간 혼합분산분석 — entropy(1차 지표, 영상 개수 가중)",
     )
 
-    save_figures(scores, period_diversity, args.out_dir)
+    save_figures(scores, period_diversity, args.out_dir, period_axis_label(video_events))
 
     period_diversity.to_csv(os.path.join(args.out_dir, "period_diversity.csv"), index=False)
     confirmatory.to_csv(os.path.join(args.out_dir, "confirmatory_ttest.csv"), index=False)
