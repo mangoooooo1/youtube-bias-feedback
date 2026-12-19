@@ -8,7 +8,8 @@
  * - 측정 정의 민감도: compute-h2-measurement-sensitivity.js의 조건별 { validCount, weightedEntropy }
  * - 유입 경로 민감도: compute-h2-referrer-sensitivity.js의 directSearch
  * 분야를 아는 유효 영상이 없는 기간의 entropy는 0이 아니라 null이다(다양성 0이 아니라 결측).
- * 끝난 기간 안의 기록만 쓰므로 설치 전·종료 뒤 기록은 빠진다.
+ * 기기(ID)마다 그 기기의 설치 시각보다 이른 기록은 빼고, 뺀 수는 리포트 머리에 낸다.
+ * 주는 KST 날짜로 나누고 끝난 주만 쓰므로 종료 뒤 기록도 빠진다.
  *
  * 한 사람(참여 코드)이 두 기기로 등록했으면 기록을 합쳐 먼저 설치한 기기의 기간으로 나눈다(집단별 이탈 확인과 같은 규칙).
  * participant는 먼저 설치한 기기 ID의 지문이다. 차수(cohort)는 그 설치일이 든 주의 월요일이다.
@@ -68,6 +69,7 @@ function computePeriodExport(records) {
 /**
  * 대상 집단 참여자를 참여 코드(한 사람) 단위로 읽는다. 코드가 없는 ID는 혼자 한 사람이다.
  * 설치일을 읽을 수 없거나 지문이 겹치면 사람을 잘못 묶거나 빠뜨리므로 멈춘다(메시지에 ID·코드는 넣지 않는다).
+ * 기기마다 그 기기의 설치 시각보다 이른 기록은 뺀다.
  */
 function loadPeople(db, groups) {
   const placeholders = groups.map(() => "?").join(",");
@@ -104,10 +106,19 @@ function loadPeople(db, groups) {
       (a, b) => Date.parse(a.installDate) - Date.parse(b.installDate),
     );
     const first = sorted[0];
-    const devices = sorted.map((r) => ({
-      anonymousId: r.anonymousId,
-      entries: loadEntries(db, r.anonymousId),
-    }));
+    const devices = sorted.map((r) => {
+      const installedAt = Date.parse(r.installDate);
+      const all = loadEntries(db, r.anonymousId);
+      // 읽을 수 없는 시각은 여기서 세지 않는다(기간 나누기에서 빠진다)
+      const entries = all.filter(
+        (e) => !(Date.parse(e.watchedAt) < installedAt),
+      );
+      return {
+        anonymousId: r.anonymousId,
+        entries,
+        preInstall: all.length - entries.length,
+      };
+    });
     return {
       participant: fingerprint(first.anonymousId),
       groupCode: first.groupCode,
@@ -116,6 +127,7 @@ function loadPeople(db, groups) {
       installDate: first.installDate,
       devices,
       entries: devices.flatMap((d) => d.entries),
+      preInstallExcluded: devices.reduce((n, d) => n + d.preInstall, 0),
     };
   });
 }
@@ -177,8 +189,10 @@ function run(
 ) {
   const participants = [];
   const rows = [];
+  let preInstallExcludedRecords = 0;
   for (const person of loadPeople(db, groups)) {
     const { participant, groupCode, cohort, deviceCount } = person;
+    preInstallExcludedRecords += person.preInstallExcluded;
     const own = periodRows(
       person.entries,
       person.installDate,
@@ -211,6 +225,7 @@ function run(
     totalDays: schedule.totalDays,
     daysPerPeriod: schedule.daysPerPeriod,
     baselineDays: schedule.baselineDays,
+    preInstallExcludedRecords,
     participants,
     rows,
   };

@@ -351,8 +351,8 @@ describe("run — 한 사람 단위(두 기기·차수)", () => {
       ],
       [
         ["anon-a1", "v10", atDay(0)],
-        // 먼저 설치한 기기로는 2구간 첫날, 나중 기기로는 설치 전
-        ["anon-a2", "v20", atDay(DAYS_PER_PERIOD)],
+        // 나중 기기 설치 당일(설치 뒤), 먼저 설치한 기기로는 2구간
+        ["anon-a2", "v20", atDay(7)],
       ],
     );
     return run(db, { groups: DEFAULT_GROUPS, now });
@@ -427,6 +427,70 @@ describe("run — 한 사람 단위(두 기기·차수)", () => {
       [],
     );
     expect(() => run(db, { now })).toThrow("지문이 겹치는");
+  });
+});
+
+describe("run — 설치 시각보다 이른 기록", () => {
+  let db;
+  afterEach(() => db?.close());
+  const now = new Date(atDay(TOTAL_DAYS + 10, "12:00:00"));
+
+  it("설치 시각보다 이른 기록은 설치 당일 것도 빼고, 설치 시각과 같거나 늦은 기록은 1주에 넣는다", () => {
+    const installedPm = `${kstDay(INSTALL, 0)}T15:00:00+09:00`;
+    db = makeDb(
+      [["anon-pm", "EXP", installedPm]],
+      [
+        ["anon-pm", "v10", atDay(-1)], // 설치 전날
+        ["anon-pm", "v10", atDay(0, "09:00:00")], // 설치 당일, 설치 전
+        ["anon-pm", "v10", installedPm], // 설치 시각과 같음
+        ["anon-pm", "v20", atDay(0, "16:00:00")],
+      ],
+    );
+    const r = run(db, { groups: ["EXP"], now });
+    expect(r.rows[0].periodStart).toBe(kstDay(INSTALL, 0));
+    expect(r.rows[0].validCount).toBe(2);
+    expect(r.preInstallExcludedRecords).toBe(2);
+  });
+
+  it("두 기기 참여자는 기기마다 그 기기의 설치 시각으로 자른다", () => {
+    // 나중 기기는 2구간 둘째 날에 설치했다
+    const later = `${kstDay(INSTALL, DAYS_PER_PERIOD + 1)}T00:00:00+09:00`;
+    db = makeDb(
+      [
+        ["anon-a1", "EXP", INSTALL, "VL-AAAA"],
+        ["anon-a2", "EXP", later, "VL-AAAA"],
+      ],
+      [
+        // 둘 다 2구간 첫날이다. 나중 기기로는 설치 전이다
+        ["anon-a1", "v10", atDay(DAYS_PER_PERIOD)],
+        ["anon-a2", "v20", atDay(DAYS_PER_PERIOD)],
+      ],
+    );
+    const r = run(db, { groups: ["EXP"], now });
+    expect(r.rows.map((row) => row.validCount)).toEqual(
+      r.rows.map((_, i) => (i === 1 ? 1 : 0)),
+    );
+    expect(r.preInstallExcludedRecords).toBe(1);
+  });
+
+  it("뺀 기록이 없으면 리포트 머리의 수는 0이다", () => {
+    db = makeDb([["anon-1", "EXP", INSTALL]], [["anon-1", "v10", atDay(0)]]);
+    expect(run(db, { groups: ["EXP"], now }).preInstallExcludedRecords).toBe(0);
+  });
+
+  it("시각을 읽을 수 없는 기록은 설치 전으로 세지 않고, 어느 주에도 들어가지 않는다", () => {
+    db = makeDb(
+      [["anon-1", "EXP", INSTALL]],
+      [
+        ["anon-1", "v10", "not-a-time"],
+        ["anon-1", "v10", atDay(0)],
+      ],
+    );
+    const r = run(db, { groups: ["EXP"], now });
+    expect(r.preInstallExcludedRecords).toBe(0);
+    expect(r.rows.map((row) => row.validCount)).toEqual(
+      r.rows.map((_, i) => (i === 0 ? 1 : 0)),
+    );
   });
 });
 
@@ -602,6 +666,22 @@ describe("run — 지연 오염 판정(본 연구 일정, 개입은 14일째부�
     expect(of("anon-a1").delayContaminated).toBe(false);
     expect(of("anon-b1").delayContaminatedDays).toBe(1);
     expect(of("anon-c1").delayContaminatedDays).toBe(1);
+  });
+
+  it("다시 셀 때도 그 기기의 설치 시각보다 이른 기록은 세지 않는다", () => {
+    const of = judge(
+      [
+        ["anon-a1", "EXP", INSTALL, "VL-A"],
+        ["anon-a2", "EXP", `${day(20)}T12:00:00+09:00`, "VL-A"],
+      ],
+      // 나중 기기 설치 2시간 전
+      [["anon-a2", "v10", atDay(20)]],
+      [],
+    );
+    expect(of("anon-a1")).toMatchObject({
+      delayContaminated: false,
+      delayContaminatedDays: 0,
+    });
   });
 });
 
