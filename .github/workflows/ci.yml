@@ -74,7 +74,7 @@ jobs:
         if: always()
         run: node scripts/coverage-mapping-check.js
 
-  # 연구 분석용 Python 포팅(metrics.py)이 프로덕션 JS 계산과 일치하는지 검증한다
+  # 연구 분석 리허설 테스트: 합성 데이터용 지표 계산(서버 값과 다름), 서버 반출 읽기, 주 단위 선형혼합모형
   research:
     runs-on: ubuntu-latest
     defaults:

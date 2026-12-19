@@ -93,8 +93,32 @@ describe("computePeriodSensitivity — 기간 하나의 계산", () => {
     expect(computePeriodSensitivity([])).toEqual({
       validCount: 0,
       weightedEntropy: null,
-      directSearch: { excludedCount: 0, weightedEntropy: null },
+      directSearch: { excludedCount: 0, validCount: 0, weightedEntropy: null },
     });
+  });
+
+  it("조건별 validCount는 빼고 남은 영상의 유효 시청 수다 — 잠깐 본 영상은 세지 않는다", () => {
+    const entries = [
+      entry("10"),
+      entry("20", { watchedSeconds: 5 }),
+      entry("20", { referrerType: "direct_search" }),
+    ];
+    const r = computePeriodSensitivity(entries);
+    expect(r.validCount).toBe(2);
+    expect(r.directSearch.validCount).toBe(1);
+    expect(r.directSearch.validCount).toBe(
+      aggregateViewing([entries[0], entries[1]]).validCount,
+    );
+  });
+
+  it("잠깐 본 영상이 빠지면 excludedCount만 늘고 조건별 validCount는 주 분석과 같다", () => {
+    const r = computePeriodSensitivity([
+      entry("10"),
+      entry("20", { referrerType: "direct_search", watchedSeconds: 5 }),
+    ]);
+    expect(r.directSearch.excludedCount).toBe(1);
+    expect(r.directSearch.validCount).toBe(r.validCount);
+    expect(r.directSearch.validCount).toBe(1);
   });
 });
 
@@ -206,6 +230,7 @@ describe("run — DB 조회", () => {
     expect(p2.validCount).toBe(1);
     expect(p2.directSearch).toEqual({
       excludedCount: 1,
+      validCount: 0,
       weightedEntropy: null,
     });
   });
@@ -301,5 +326,13 @@ describe("computePeriodSensitivity — 멈췄다 이어 본 기록", () => {
     expect(r.directSearch.excludedCount).toBe(1);
     // 남는 건 음악 하나뿐이라 entropy 0
     expect(r.directSearch.weightedEntropy).toBe(0);
+  });
+
+  it("이어 본 기록을 함께 빼도 조건별 validCount는 시청 1건만 줄어든다", () => {
+    const entries = [entry("10"), ...split({ referrerType: "direct_search" })];
+    const r = computePeriodSensitivity(entries);
+
+    expect(r.validCount).toBe(2);
+    expect(r.directSearch.validCount).toBe(1);
   });
 });

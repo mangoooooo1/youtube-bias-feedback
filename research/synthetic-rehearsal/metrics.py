@@ -6,6 +6,10 @@ calculateEntropy, calculateWeightedDistribution). 이 리허설이 실제 분석
 수학을 검증하는 것이 목적이므로, 재구현이 아니라 "같은 공식을 그대로 옮긴 것"임을
 test_metrics.py에서 JS 단위테스트(category-diversity.test.js)의 기존 통과 사례와
 동일한 입출력으로 대조 검증한다.
+
+합성 데이터 연습용이다. 서버는 그 뒤 엔트로피 반올림을 없애고 시청 시간 상한·이어 본
+기록 합치기를 더해, 이 모듈의 값은 서버 값과 같지 않다. 실제 데이터의 다양성 값은 서버
+주 단위 반출의 값을 그대로 쓴다.
 """
 
 from __future__ import annotations

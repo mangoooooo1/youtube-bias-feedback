@@ -45,13 +45,20 @@ const {
 
 const DEFAULT_GROUPS = ["EXP", "CON"];
 
+// 기간 계산에 쓰는 일정. 테스트만 다른 일정을 넘긴다
+const STUDY_SCHEDULE = {
+  totalDays: TOTAL_DAYS,
+  daysPerPeriod: DAYS_PER_PERIOD,
+  baselineDays: BASELINE_DAYS,
+};
+
 const EXCLUSIONS = {
   directSearch: (e) => e.referrerType === "direct_search",
 };
 
 /**
  * 한 기간의 영상 기록으로 주 분석과 제외 조건별 weightedEntropy를 계산한다. 순수 함수.
- * excludedCount는 제외 조건에 걸린 시청 수(잠깐 본 영상 포함)다.
+ * excludedCount는 제외 조건에 걸린 시청 수(잠깐 본 영상 포함), validCount는 빼고 남은 유효 시청 수다.
  * 멈췄다 이어 본 기록은 먼저 한 시청으로 합쳐, 맨 앞 기록의 유입 경로로 함께 빼거나 남긴다.
  */
 function computePeriodSensitivity(records) {
@@ -63,22 +70,24 @@ function computePeriodSensitivity(records) {
   };
   for (const [name, isExcluded] of Object.entries(EXCLUSIONS)) {
     const kept = entries.filter((e) => !isExcluded(e));
+    const keptAggregate = aggregateViewing(kept);
     result[name] = {
       excludedCount: entries.length - kept.length,
-      weightedEntropy: aggregateViewing(kept).weightedEntropy,
+      validCount: keptAggregate.validCount,
+      weightedEntropy: keptAggregate.weightedEntropy,
     };
   }
   return result;
 }
 
 /** 오늘(KST) 이전에 끝난 기간. 리뷰 생성과 같은 경계 계산을 쓴다 */
-function completedPeriods(installDate, now) {
+function completedPeriods(installDate, now, schedule = STUDY_SCHEDULE) {
   return pendingCompletedPeriods({
     installDate,
     existingIndexes: new Set(),
-    totalDays: TOTAL_DAYS,
-    daysPerPeriod: DAYS_PER_PERIOD,
-    baselineDays: BASELINE_DAYS,
+    totalDays: schedule.totalDays,
+    daysPerPeriod: schedule.daysPerPeriod,
+    baselineDays: schedule.baselineDays,
     now,
   });
 }
@@ -102,6 +111,24 @@ function loadEntries(db, anonymousId) {
   }));
 }
 
+/** 끝난 기간마다 그 기간 날짜(KST)에 본 기록으로 computePeriod를 계산한 행 */
+function periodRows(
+  entries,
+  installDate,
+  { now, schedule = STUDY_SCHEDULE },
+  computePeriod,
+) {
+  return completedPeriods(installDate, now, schedule).map((period) => ({
+    ...period,
+    ...computePeriod(
+      entries.filter((e) => {
+        const date = kstDateStr(new Date(e.watchedAt));
+        return date >= period.periodStart && date <= period.periodEnd;
+      }),
+    ),
+  }));
+}
+
 /**
  * 참여자 × 완료된 기간마다 computePeriod(그 기간 영상 기록)를 계산한 리포트.
  * 측정 정의 기준 민감도 분석(compute-h2-measurement-sensitivity.js)도 같은 틀을 쓴다.
@@ -118,16 +145,16 @@ function buildPeriodReport(db, { groups, now = new Date() }, computePeriod) {
   const rows = [];
   for (const p of participants) {
     const entries = loadEntries(db, p.anonymousId);
-    for (const period of completedPeriods(p.installDate, now)) {
-      const inPeriod = entries.filter((e) => {
-        const date = kstDateStr(new Date(e.watchedAt));
-        return date >= period.periodStart && date <= period.periodEnd;
-      });
+    for (const row of periodRows(
+      entries,
+      p.installDate,
+      { now },
+      computePeriod,
+    )) {
       rows.push({
         participant: fingerprint(p.anonymousId),
         groupCode: p.groupCode,
-        ...period,
-        ...computePeriod(inPeriod),
+        ...row,
       });
     }
   }
@@ -208,8 +235,10 @@ module.exports = {
   computePeriodSensitivity,
   completedPeriods,
   loadEntries,
+  periodRows,
   buildPeriodReport,
   run,
   main,
   DEFAULT_GROUPS,
+  STUDY_SCHEDULE,
 };

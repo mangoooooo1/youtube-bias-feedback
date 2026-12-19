@@ -1,8 +1,8 @@
 """
 합성 데이터 생성기  
 
-설계(피드백 원문 그대로): 실험군 35명 / 대조군 35명, 베이스라인 1주 + 개입 2주(총 3주,
-period 1/2/3, period 1=베이스라인), 시청 로그(video_events 스키마) + 사전/사후 설문.
+설계: 실험군 35명 / 대조군 35명, 본 연구 일정과 같은 6주(주 7일, period 1~6,
+1~2주=기준선, 3~6주=개입), 시청 로그(video_events 스키마) + 사전/사후 설문.
 
 두 시나리오를 만든다.
   - effect: 개입기 동안 실험군의 시청 카테고리 분포가 더 균등해지고(엔트로피 상승),
@@ -13,6 +13,11 @@ period 1/2/3, period 1=베이스라인), 시청 로그(video_events 스키마) +
 시청 로그는 실제 video_events 스키마 필드명(anonymousId, categoryId, watchedSeconds,
 durationSeconds)을 그대로 쓴다 — 이것이 이 리허설의 핵심 목적(로그 스키마 검증)이다.
 
+weekly_report.json은 서버 주 단위 반출(server/scripts/export-weekly-diversity.js)과
+같은 틀(머리·participants·rows)의 합성 리포트다. 주 분석 값(validCount·entropy·
+weightedEntropy)만 넣고, 값은 metrics.py로 계산하므로 서버 값과 같지 않다(연습용).
+실제 반출은 암호화돼 있지만 이 파일은 합성이라 평문으로 쓴다.
+
 사용법:
   python generate_synthetic_data.py --scenario effect --seed 42 --out-dir output/effect
   python generate_synthetic_data.py --scenario null   --seed 42 --out-dir output/null
@@ -21,14 +26,27 @@ durationSeconds)을 그대로 쓴다 — 이것이 이 리허설의 핵심 목�
 from __future__ import annotations
 
 import argparse
+import json
 import os
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
 
+from metrics import (
+    calculate_distribution,
+    calculate_entropy,
+    calculate_weighted_distribution,
+    is_valid_watch,
+)
+
 N_PER_GROUP = 35
 DAYS_PER_PERIOD = 7
-N_PERIODS = 3  # 1=베이스라인, 2=개입 1주차, 3=개입 2주차
+N_PERIODS = 6  # 주 단위
+BASELINE_PERIODS = 2  # 1~2주=기준선, 3~6주=개입
+# 개입 주차별 실험군 분포 이동 정도. 첫 개입 주 0.5에서 마지막 주 0.85까지 커진다(누적 추세 가정)
+INTERVENTION_SHIFTS = np.linspace(0.5, 0.85, N_PERIODS - BASELINE_PERIODS)
+REPORT_GROUPS = ["EXP", "CON"]
 
 # server/pipeline/category-diversity.js CATEGORY_NAMES에서 실사용 빈도가 높은 10개만 발췌.
 CATEGORY_IDS = [1, 2, 10, 15, 17, 20, 22, 23, 24, 28]
@@ -70,21 +88,26 @@ def make_participants(rng) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def is_baseline_period(period: int) -> bool:
+    return period <= BASELINE_PERIODS
+
+
+def category_weights(scenario: str, group: str, period: int) -> np.ndarray:
+    """effect 시나리오에서만, 개입 주의 실험군이 균등 분포 쪽으로 이동한다."""
+    if scenario == "effect" and group == "EXP" and not is_baseline_period(period):
+        shift = INTERVENTION_SHIFTS[period - BASELINE_PERIODS - 1]
+        weights = (1 - shift) * BASELINE_CATEGORY_WEIGHTS + shift * UNIFORM_CATEGORY_WEIGHTS
+        return weights / weights.sum()
+    return BASELINE_CATEGORY_WEIGHTS
+
+
 def make_video_events(rng, participants: pd.DataFrame, scenario: str) -> pd.DataFrame:
     """참여자 × 기간별 시청 로그. 실제 video_events 스키마 필드명을 그대로 쓴다."""
     rows = []
     event_seq = 0
     for _, p in participants.iterrows():
-        for period in (1, 2, 3):
-            # effect 시나리오에서만, 개입기(period>=2)의 실험군이 균등 분포 쪽으로 이동한다.
-            if scenario == "effect" and p["group"] == "EXP" and period >= 2:
-                shift = 0.5 if period == 2 else 0.85  # 2주차에 더 뚜렷해짐(누적 추세 가정)
-                weights = (
-                    1 - shift
-                ) * BASELINE_CATEGORY_WEIGHTS + shift * UNIFORM_CATEGORY_WEIGHTS
-                weights = weights / weights.sum()
-            else:
-                weights = BASELINE_CATEGORY_WEIGHTS
+        for period in range(1, N_PERIODS + 1):
+            weights = category_weights(scenario, p["group"], period)
 
             n_videos = rng.poisson(25)
             for _ in range(n_videos):
@@ -104,7 +127,7 @@ def make_video_events(rng, participants: pd.DataFrame, scenario: str) -> pd.Data
                         "anonymousId": p["anonymousId"],
                         "group": p["group"],
                         "periodIndex": period,
-                        "isBaseline": 1 if period == 1 else 0,
+                        "isBaseline": 1 if is_baseline_period(period) else 0,
                         "categoryId": int(category_id),
                         "durationSeconds": duration,
                         "watchedSeconds": watched_seconds,
@@ -158,6 +181,85 @@ def make_survey_responses(rng, participants: pd.DataFrame, scenario: str) -> pd.
     return pd.DataFrame(rows)
 
 
+def _week_values(events: pd.DataFrame) -> dict:
+    """반출의 주 값과 같은 칸. 분류된 유효 시청이 없으면 두 엔트로피는 None이다."""
+    valid = [
+        e
+        for e in events.itertuples(index=False)
+        if is_valid_watch(e.watchedSeconds, e.durationSeconds)
+    ]
+    category_dist = calculate_distribution([e.categoryId for e in valid])
+    weighted_dist = calculate_weighted_distribution(
+        [{"category_id": e.categoryId, "weight": e.watchedSeconds} for e in valid]
+    )
+    return {
+        "validCount": len(valid),
+        "entropy": calculate_entropy(category_dist) if category_dist else None,
+        "weightedEntropy": calculate_entropy(weighted_dist) if weighted_dist else None,
+    }
+
+
+def _cohort_monday(install: date) -> str:
+    return (install - timedelta(days=install.weekday())).isoformat()
+
+
+def make_weekly_report(
+    participants: pd.DataFrame, video_events: pd.DataFrame, generated_at: str
+) -> dict:
+    """서버 주 단위 반출과 같은 틀의 리포트. 기록이 없는 주도 행을 둔다."""
+    summaries = []
+    rows = []
+    for p in participants.itertuples(index=False):
+        install = date.fromisoformat(p.installDate)
+        cohort = _cohort_monday(install)
+        events = video_events[video_events["anonymousId"] == p.anonymousId]
+        own = []
+        for period in range(1, N_PERIODS + 1):
+            start = install + timedelta(days=(period - 1) * DAYS_PER_PERIOD)
+            own.append(
+                {
+                    "participant": p.anonymousId,
+                    "groupCode": p.group,
+                    "cohort": cohort,
+                    "periodIndex": period,
+                    "periodStart": start.isoformat(),
+                    "periodEnd": (start + timedelta(days=DAYS_PER_PERIOD - 1)).isoformat(),
+                    "isBaseline": 1 if is_baseline_period(period) else 0,
+                    **_week_values(events[events["periodIndex"] == period]),
+                }
+            )
+        is_exp = p.group == "EXP"
+        summaries.append(
+            {
+                "participant": p.anonymousId,
+                "groupCode": p.group,
+                "cohort": cohort,
+                "deviceCount": 1,
+                "baselineScoredPeriods": sum(
+                    r["isBaseline"] == 1 and r["weightedEntropy"] is not None for r in own
+                ),
+                "interventionScoredPeriods": sum(
+                    r["isBaseline"] == 0 and r["weightedEntropy"] is not None for r in own
+                ),
+                # 지연 오염은 실험군만 판정한다. 합성 데이터엔 오염이 없다
+                "delayContaminated": False if is_exp else None,
+                "delayContaminatedDays": 0 if is_exp else None,
+            }
+        )
+        rows.extend(own)
+
+    return {
+        "generatedAt": generated_at,
+        "groups": list(REPORT_GROUPS),
+        "totalDays": N_PERIODS * DAYS_PER_PERIOD,
+        "daysPerPeriod": DAYS_PER_PERIOD,
+        "baselineDays": BASELINE_PERIODS * DAYS_PER_PERIOD,
+        "preInstallExcludedRecords": 0,
+        "participants": summaries,
+        "rows": rows,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", choices=["effect", "null"], required=True)
@@ -173,15 +275,22 @@ def main():
     participants = make_participants(rng)
     video_events = make_video_events(rng, participants, args.scenario)
     survey_responses = make_survey_responses(rng, participants, args.scenario)
+    generated_at = (
+        datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    )
+    weekly_report = make_weekly_report(participants, video_events, generated_at)
 
     participants.to_csv(os.path.join(out_dir, "participants.csv"), index=False)
     video_events.to_csv(os.path.join(out_dir, "video_events.csv"), index=False)
     survey_responses.to_csv(os.path.join(out_dir, "survey_responses.csv"), index=False)
+    with open(os.path.join(out_dir, "weekly_report.json"), "w", encoding="utf-8") as f:
+        json.dump(weekly_report, f, ensure_ascii=False, allow_nan=False, indent=2)
 
     print(f"[generate] scenario={args.scenario} seed={args.seed} -> {out_dir}")
     print(f"  participants: {len(participants)}")
     print(f"  video_events: {len(video_events)}")
     print(f"  survey_responses: {len(survey_responses)}")
+    print(f"  weekly_report rows: {len(weekly_report['rows'])}")
 
 
 if __name__ == "__main__":
