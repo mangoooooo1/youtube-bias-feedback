@@ -21,11 +21,18 @@ import base64
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import pandas as pd
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+
+import run_analysis
 
 from generate_synthetic_data import (
     BASELINE_CATEGORY_WEIGHTS,
@@ -587,6 +594,147 @@ class TestWeeklyLmmOnSyntheticReport(unittest.TestCase):
         inter = self._lmm_from_report_file("null")["interaction"]
         self.assertLessEqual(inter["ciLow"], 0)
         self.assertGreaterEqual(inter["ciHigh"], 0)
+
+
+def _b64(raw):
+    return base64.b64encode(raw).decode()
+
+
+def _encrypt_like_server(report, key):
+    """서버 encryptExport와 같은 봉투. 서버와 맞는지는 fixtures 봉투 테스트가 확인한다."""
+    salt, iv = os.urandom(16), os.urandom(12)
+    derived = Scrypt(salt=salt, length=32, n=2**14, r=8, p=1).derive(key.encode("utf-8"))
+    sealed = AESGCM(derived).encrypt(iv, json.dumps(report).encode("utf-8"), None)
+    return {
+        "format": "viewlens-weekly-diversity-v1",
+        "kdf": {"name": "scrypt", "N": 2**14, "r": 8, "p": 1, "salt": _b64(salt)},
+        "cipher": "aes-256-gcm",
+        "iv": _b64(iv),
+        "tag": _b64(sealed[-16:]),
+        "ciphertext": _b64(sealed[:-16]),
+    }
+
+
+class TestMainCommandLine(unittest.TestCase):
+    """명령줄: 주 분석을 맨 앞에 쓰고, 서버 반출로 돌리면 집계 결과만 남긴다."""
+
+    KEY = "rehearsal-key"
+    AGGREGATE_FILES = {"report.md", "weekly_lmm.csv", "entropy_trend_anova.csv", "fig2_entropy_trend.png"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp_dir = tempfile.mkdtemp()
+        cls.data_dir = os.path.join(cls.tmp_dir, "data")
+        here = os.path.dirname(os.path.abspath(__file__))
+        subprocess.run(
+            [
+                sys.executable,
+                os.path.join(here, "generate_synthetic_data.py"),
+                "--scenario",
+                "effect",
+                "--seed",
+                "42",
+                "--out-dir",
+                cls.data_dir,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        with open(os.path.join(cls.data_dir, "weekly_report.json"), encoding="utf-8") as f:
+            cls.report = json.load(f)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp_dir, ignore_errors=True)
+
+    def _out_dir(self, name):
+        return os.path.join(self.tmp_dir, self._testMethodName, name)
+
+    def _write_json(self, data, name):
+        path = os.path.join(self.tmp_dir, f"{self._testMethodName}-{name}")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return path
+
+    def test_synthetic_folder_report_puts_weekly_lmm_first(self):
+        out_dir = self._out_dir("out")
+        argv = ["--scenario", "effect", "--data-dir", self.data_dir, "--out-dir", out_dir]
+        self.assertEqual(run_analysis.main(argv), 0)
+        with open(os.path.join(out_dir, "report.md"), encoding="utf-8") as f:
+            headings = [line for line in f.read().splitlines() if line.startswith("## ")]
+        self.assertEqual([h.split(".")[0] for h in headings], [f"## {n}" for n in range(1, 9)])
+        self.assertIn("[1차 가설(시청 다양성) — 주 분석] 주 단위 선형혼합모형", headings[0])
+        self.assertIn("weightedEntropy", headings[0])
+        self.assertIn("[보조 분석] 집단×주 혼합분산분석", headings[3])
+        self.assertIn("[2차 가설(편향 자각)", headings[6])
+        self.assertEqual(
+            set(os.listdir(out_dir)),
+            self.AGGREGATE_FILES
+            | {
+                "fig1_survey_means.png",
+                "period_diversity.csv",
+                "confirmatory_ttest.csv",
+                "exploratory_mixed_anova.csv",
+            },
+        )
+        lmm = pd.read_csv(os.path.join(out_dir, "weekly_lmm.csv")).set_index(["value", "term"])
+        for value_col in ("weightedEntropy", "entropy"):
+            expected = weekly_lmm(self.report["rows"], value_col)["interaction"]["coef"]
+            self.assertAlmostEqual(
+                lmm.loc[(value_col, "exp:intervention"), "coef"], expected, places=4
+            )
+            self.assertGreater(lmm.loc[(value_col, "exp:intervention"), "ciLow"], 0)
+        aux = pd.read_csv(os.path.join(out_dir, "entropy_trend_anova.csv")).set_index(
+            ["value", "Source"]
+        )
+        weekly = run_analysis.weekly_frame(self.report)
+        for value_col in ("weightedEntropy", "entropy"):
+            expected = entropy_trend_mixed_anova(weekly, value_col)[0].set_index("Source")
+            self.assertAlmostEqual(
+                aux.loc[(value_col, "Interaction"), "F"], expected.loc["Interaction", "F"]
+            )
+
+    def test_encrypted_export_writes_only_aggregates(self):
+        path = self._write_json(_encrypt_like_server(self.report, self.KEY), "export.json.enc")
+        out_dir = self._out_dir("out")
+        with mock.patch.dict(os.environ, {"DB_ENCRYPTION_KEY": self.KEY}):
+            self.assertEqual(run_analysis.main(["--weekly-report", path, "--out-dir", out_dir]), 0)
+        self.assertEqual(set(os.listdir(out_dir)), self.AGGREGATE_FILES)
+        ids = {row["participant"] for row in self.report["rows"]}
+        for name in ("report.md", "weekly_lmm.csv", "entropy_trend_anova.csv"):
+            with open(os.path.join(out_dir, name), encoding="utf-8") as f:
+                text = f.read()
+            self.assertFalse([i for i in ids if i in text], name)
+        with open(os.path.join(out_dir, "report.md"), encoding="utf-8") as f:
+            report_text = f.read()
+        self.assertTrue(report_text.startswith("# 주 단위 분석 결과"))
+        self.assertIn("참여자 70명, 주 행 420개", report_text)
+        self.assertNotIn("## 6.", report_text)
+
+    def test_encrypted_export_without_key_writes_nothing(self):
+        path = self._write_json(_encrypt_like_server(self.report, self.KEY), "export.json.enc")
+        out_dir = self._out_dir("out")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("DB_ENCRYPTION_KEY", None)
+            self.assertEqual(run_analysis.main(["--weekly-report", path, "--out-dir", out_dir]), 1)
+        self.assertFalse(os.path.exists(out_dir))
+
+    def test_group_codes_follow_groups_option(self):
+        rows = [
+            {**row, "groupCode": "TEST-" + row["groupCode"]} for row in self.report["rows"]
+        ]
+        path = self._write_json({**self.report, "rows": rows}, "test-groups.json")
+        wrong_out = self._out_dir("wrong")
+        self.assertEqual(run_analysis.main(["--weekly-report", path, "--out-dir", wrong_out]), 1)
+        self.assertFalse(os.path.exists(wrong_out))
+        out_dir = self._out_dir("out")
+        argv = ["--weekly-report", path, "--groups", "TEST-EXP", "TEST-CON", "--out-dir", out_dir]
+        self.assertEqual(run_analysis.main(argv), 0)
+        self.assertEqual(set(os.listdir(out_dir)), self.AGGREGATE_FILES)
+
+    def test_needs_data_dir_or_weekly_report(self):
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            run_analysis.main(["--out-dir", self._out_dir("out")])
 
 
 if __name__ == "__main__":

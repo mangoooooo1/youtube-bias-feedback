@@ -1,18 +1,25 @@
 """
-합성 데이터 리허설 — 분석 파이프라인 본체.
+분석 파이프라인 본체. 가설 번호는 승인 연구계획서(ver 20261030) 기준이다.
 
-generate_synthetic_data.py가 만든 participants.csv / video_events.csv /
-survey_responses.csv를 읽어, 실제 논문 Results 절에 들어갈 골격을 그대로 만든다.
+주 단위 리포트(합성 weekly_report.json 또는 서버 주 단위 반출)로 시청 다양성을 분석하고,
+합성 데이터 폴더가 있으면 설문 분석까지 해서 논문 Results 절의 골격을 만든다.
 
 수행 순서:
-  1. 신뢰도(Cronbach's alpha) — 구성개념 × 시점별
-  2. [1차 확증분석 — 현재 IRB 확정 설계와 일치] 사후(post) 단일측정 EXP vs CON 독립표본 t검정
-  3. [탐색적 — 현재 확정 설계와 불일치, 아래 findings.md 참고] 2×2(집단×시점) 혼합분산분석
-  4. [2차 가설] video_events → (production과 동일한 isValidWatch/entropy 공식으로) 기간별
-     entropy/weightedEntropy 산출 → 집단×기간 혼합분산분석(추세)
-  5. 표(Markdown)와 그림(PNG) 저장
+  1. [1차 가설(시청 다양성) — 주 분석] 참여자×주 weightedEntropy 선형혼합모형
+  2. [보조 지표] 같은 모형을 entropy(영상 개수 기준)로
+  3. 주별 다양성 기술통계, 4~5. [보조 분석] 집단×주 혼합분산분석(완전 사례)
+  (합성 데이터 폴더가 있을 때만)
+  6. 신뢰도(Cronbach's alpha) — 구성개념 × 시점별
+  7. [2차 가설(편향 자각)] 사후(post) 단일측정 EXP vs CON 독립표본 t검정
+  8. [탐색적 — 승인 설계(사후 1회)와 전제가 다름, findings.md 참고] 2×2(집단×시점) 혼합분산분석
+  그리고 표(Markdown)와 그림(PNG) 저장
 
-사용법: python run_analysis.py --scenario effect --data-dir output/effect --out-dir output/effect
+다양성 값은 주 단위 리포트의 값을 그대로 쓰고 다시 계산하지 않는다. 서버 반출로 돌리면
+집계 결과(모형 표·집단 평균·그림)만 쓰고 참여자 단위 값은 파일로 쓰지 않는다.
+
+사용법:
+  python run_analysis.py --scenario effect --data-dir output/effect --out-dir output/effect
+  DB_ENCRYPTION_KEY=... python run_analysis.py --weekly-report <반출 파일> --out-dir <출력 폴더>
 """
 
 from __future__ import annotations
@@ -20,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from base64 import b64decode
 
 import matplotlib
@@ -129,7 +137,7 @@ def construct_scores(survey: pd.DataFrame) -> pd.DataFrame:
 
 
 def confirmatory_post_only_ttest(scores: pd.DataFrame) -> pd.DataFrame:
-    """[1차 확증분석] 현재 확정 설계(사후 1회 측정)와 동일 — EXP vs CON, post 시점만."""
+    """[2차 가설(편향 자각)] 승인 설계(사후 1회 측정)와 같음 — EXP vs CON, post 시점만."""
     rows = []
     post = scores[scores.timepoint == "post"]
     for construct, grp in post.groupby("construct"):
@@ -164,10 +172,10 @@ def exploratory_mixed_anova(scores: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(rows, ignore_index=True)
 
 
-# ── 4. 시청 로그 → 기간별 entropy/weightedEntropy(2차 가설) ──────────────
+# ── 4. 시청 로그 → 기간별 entropy/weightedEntropy(1차 가설·보조 지표) ──────
 def compute_period_diversity(video_events: pd.DataFrame) -> pd.DataFrame:
-    """production의 isValidWatch → calculateDistribution/calculateWeightedDistribution →
-    calculateEntropy 파이프라인을 참여자×기간 단위로 그대로 재현한다."""
+    """metrics.py의 isValidWatch → calculateDistribution/calculateWeightedDistribution →
+    calculateEntropy 포팅을 참여자×기간 단위로 돌린다. 합성 데이터 연습용이라 서버 값과 같지 않다."""
     rows = []
     for (anon_id, group, period), grp in video_events.groupby(
         ["anonymousId", "group", "periodIndex"]
@@ -201,7 +209,7 @@ def compute_period_diversity(video_events: pd.DataFrame) -> pd.DataFrame:
 
 
 def entropy_trend_mixed_anova(period_diversity: pd.DataFrame, value_col: str) -> pd.DataFrame:
-    """[2차 가설] 집단×기간(데이터에 있는 기간 수만큼의 수준) 혼합분산분석. 결측(weightedEntropy
+    """[보조 분석] 집단×기간(데이터에 있는 기간 수만큼의 수준) 혼합분산분석. 결측(weightedEntropy
     None) 참여자는 pingouin이 처리 못 하므로 완전 사례(complete case)만 사용하고, 제외 수를 함께 보고한다.
     """
     n_periods = period_diversity["periodIndex"].nunique()
@@ -270,7 +278,44 @@ def weekly_lmm(
     }
 
 
+WEEKLY_VALUE_COLUMNS = ("validCount", "entropy", "weightedEntropy")
+
+
+def weekly_frame(report: dict) -> pd.DataFrame:
+    """주 단위 리포트 행을 분석 표로. 혼합분산분석 함수가 쓰는 칸 이름(anonymousId·group)도 붙인다."""
+    data = pd.DataFrame(report["rows"])
+    for col in WEEKLY_VALUE_COLUMNS:
+        data[col] = pd.to_numeric(data[col])
+    return data.assign(anonymousId=data["participant"], group=data["groupCode"])
+
+
 # ── 5. 출력 ───────────────────────────────────────────────────────────────
+def append_text(path: str, text: str):
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(text)
+
+
+def lmm_table(result: dict) -> pd.DataFrame:
+    table = result["fixedEffects"].copy()
+    for col in ("coef", "se", "ciLow", "ciHigh"):
+        table[col] = table[col].round(4)
+    table["p"] = table["p"].map(lambda p: f"{p:.3g}")
+    return table
+
+
+def save_lmm_section(result: dict, path: str, title: str):
+    append_text(
+        path,
+        f"\n## {title}\n\n"
+        f"참여자 {result['participants']}명(점수 있는 주가 없어 빠진 참여자 "
+        f"{result['participantsWithoutScore']}명), 주 {result['weeks']}개(점수가 없어 빠진 주 "
+        f"{result['droppedWeeks']}개). 참여자 분산 {result['participantVariance']:.4f}, "
+        f"잔차 분산 {result['residualVariance']:.4f}, 수렴 {'예' if result['converged'] else '아니오'}.\n"
+        "항: exp=실험군, intervention=개입기, exp:intervention=집단×개입기(가설을 보는 항).\n\n",
+    )
+    append_text(path, lmm_table(result).to_markdown(index=False) + "\n")
+
+
 def save_markdown_table(df: pd.DataFrame, path: str, title: str):
     with open(path, "a", encoding="utf-8") as f:
         f.write(f"\n## {title}\n\n")
@@ -295,10 +340,8 @@ def period_axis_label(video_events: pd.DataFrame) -> str:
     return f"기간({', '.join(parts)})"
 
 
-def save_figures(
-    scores: pd.DataFrame, period_diversity: pd.DataFrame, out_dir: str, period_label: str
-):
-    # 그림 1: 구성개념별 EXP/CON × pre/post 평균
+def save_survey_figure(scores: pd.DataFrame, out_dir: str):
+    """구성개념별 EXP/CON × pre/post 평균"""
     fig, ax = plt.subplots(figsize=(9, 4.5))
     summary = scores.groupby(["construct", "group", "timepoint"])["score"].mean().reset_index()
     pivot = summary.pivot_table(index=["construct"], columns=["group", "timepoint"], values="score")
@@ -309,13 +352,15 @@ def save_figures(
     fig.savefig(os.path.join(out_dir, "fig1_survey_means.png"), dpi=120)
     plt.close(fig)
 
-    # 그림 2: 기간별 weightedEntropy 추세
+
+def save_trend_figure(weekly: pd.DataFrame, groups: list, out_dir: str):
+    """주별 weightedEntropy 집단 평균 추세"""
     fig, ax = plt.subplots(figsize=(6, 4.5))
-    trend = period_diversity.groupby(["group", "periodIndex"])["weightedEntropy"].mean().reset_index()
-    for group, style in (("EXP", "o-"), ("CON", "s--")):
+    trend = weekly.groupby(["group", "periodIndex"])["weightedEntropy"].mean().reset_index()
+    for group, style in zip(groups, ("o-", "s--")):
         sub = trend[trend.group == group]
         ax.plot(sub.periodIndex, sub.weightedEntropy, style, label=group)
-    ax.set_xlabel(period_label)
+    ax.set_xlabel(period_axis_label(weekly))
     ax.set_ylabel("시청시간 가중 엔트로피 평균")
     ax.set_title("기간별 시간 가중 다양성 추세")
     ax.legend()
@@ -325,75 +370,171 @@ def save_figures(
     plt.close(fig)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", required=True)
-    parser.add_argument("--data-dir", required=True)
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--scenario", default=None, help="합성 시나리오 이름(리포트 제목에만 쓴다)")
+    parser.add_argument(
+        "--data-dir", default=None, help="합성 데이터 폴더. 있으면 설문 분석까지 한다"
+    )
+    parser.add_argument(
+        "--weekly-report",
+        default=None,
+        help="주 단위 리포트. 서버 반출(암호화)은 DB_ENCRYPTION_KEY 환경변수로 푼다. "
+        "없으면 <data-dir>/weekly_report.json",
+    )
+    parser.add_argument(
+        "--groups",
+        nargs=2,
+        default=["EXP", "CON"],
+        metavar=("EXP", "CON"),
+        help="실험군·대조군 집단 코드",
+    )
     parser.add_argument("--out-dir", required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if not args.data_dir and not args.weekly_report:
+        parser.error("--data-dir나 --weekly-report 중 하나는 있어야 합니다.")
+    return args
 
-    os.makedirs(args.out_dir, exist_ok=True)
-    participants, video_events, survey = load_data(args.data_dir)
 
-    reliability = compute_reliability(survey)
-    scores = construct_scores(survey)
-    confirmatory = confirmatory_post_only_ttest(scores)
-    exploratory_aov = exploratory_mixed_anova(scores)
-    period_diversity = compute_period_diversity(video_events)
-    entropy_aov, excluded_n = entropy_trend_mixed_anova(period_diversity, "weightedEntropy")
-    entropy_aov_unweighted, excluded_n_unw = entropy_trend_mixed_anova(period_diversity, "entropy")
-
-    report_path = os.path.join(args.out_dir, "report.md")
-    with open(report_path, "w", encoding="utf-8") as f:
-        f.write(f"# 합성 데이터 분석 리허설 결과 — 시나리오: {args.scenario}\n")
-        f.write(f"\n참여자 {len(participants)}명, 시청 이벤트 {len(video_events)}건, ")
-        f.write(f"설문 응답 {len(survey)}건.\n")
-
-    save_markdown_table(reliability, report_path, "1. 신뢰도 (Cronbach's alpha, 구성개념×시점)")
-    save_markdown_table(
-        confirmatory,
-        report_path,
-        "2. [1차 확증분석 — 현재 확정 설계와 일치] 사후 단일측정 EXP vs CON 독립표본 t검정",
+def diversity_models(rows: list, groups: list):
+    """주 분석(weightedEntropy)과 보조 지표(entropy)의 주 단위 선형혼합모형"""
+    exp_group, con_group = groups
+    return (
+        weekly_lmm(rows, "weightedEntropy", exp_group, con_group),
+        weekly_lmm(rows, "entropy", exp_group, con_group),
     )
-    save_markdown_table(
-        exploratory_aov[["construct", "Source", "F", "p_unc", "np2"]],
+
+
+def write_diversity_sections(
+    weekly: pd.DataFrame, models: tuple, groups: list, report_path: str, out_dir: str
+):
+    """1~5절. 주 단위 리포트의 값만 쓰고, 파일에는 집계 결과만 남긴다."""
+    lmm, lmm_count = models
+    save_lmm_section(
+        lmm,
         report_path,
-        "3. [탐색적 — 현재 확정 설계(사후 1회)와 전제가 다름] 2×2 혼합분산분석",
+        "1. [1차 가설(시청 다양성) — 주 분석] 주 단위 선형혼합모형 — weightedEntropy(시간 가중)",
     )
+    save_lmm_section(
+        lmm_count,
+        report_path,
+        "2. [보조 지표] 주 단위 선형혼합모형 — entropy(영상 개수 기준)",
+    )
+    pd.concat(
+        [
+            lmm_table(lmm).assign(value="weightedEntropy"),
+            lmm_table(lmm_count).assign(value="entropy"),
+        ]
+    ).to_csv(os.path.join(out_dir, "weekly_lmm.csv"), index=False)
+
     save_markdown_table(
-        period_diversity.groupby(["group", "periodIndex"])[["entropy", "weightedEntropy", "validVideoCount"]]
+        weekly.groupby(["group", "periodIndex"])[list(WEEKLY_VALUE_COLUMNS)]
         .mean()
         .round(3)
         .reset_index(),
         report_path,
-        "4a. 기간별 다양성 지표 기술통계(집단 평균)",
+        "3. 주별 다양성 지표 기술통계(집단 평균)",
     )
-    n_periods = period_diversity["periodIndex"].nunique()
-    with open(report_path, "a", encoding="utf-8") as f:
-        f.write(
-            f"\n완전사례({n_periods}개 기간 모두 weightedEntropy 있음): {len(participants) - excluded_n}"
-            f"/{len(participants)}명 (제외 {excluded_n}명)\n"
+    aux_tables = []
+    for number, value_col, label in (
+        (4, "weightedEntropy", "weightedEntropy(시간 가중)"),
+        (5, "entropy", "entropy(영상 개수 기준)"),
+    ):
+        append_text(
+            report_path, f"\n## {number}. [보조 분석] 집단×주 혼합분산분석(완전 사례) — {label}\n\n"
         )
+        try:
+            aov, excluded = entropy_trend_mixed_anova(weekly, value_col)
+        except Exception as err:  # 보조 분석이 안 돼도 주 분석 결과는 남긴다
+            append_text(report_path, f"돌릴 수 없음: {err}\n")
+            continue
+        n_participants = weekly["anonymousId"].nunique()
+        append_text(
+            report_path,
+            f"완전 사례({weekly['periodIndex'].nunique()}개 주 모두 {value_col} 있음): "
+            f"{n_participants - excluded}/{n_participants}명 (제외 {excluded}명)\n\n"
+            + aov[["Source", "F", "p_unc", "np2"]].to_markdown(index=False)
+            + "\n",
+        )
+        aux_tables.append(aov.assign(value=value_col))
+    if aux_tables:
+        pd.concat(aux_tables).to_csv(os.path.join(out_dir, "entropy_trend_anova.csv"), index=False)
+
+    save_trend_figure(weekly, groups, out_dir)
+
+
+def write_survey_sections(synthetic: tuple, report_path: str, out_dir: str):
+    """6~8절. 합성 데이터 폴더가 있을 때만."""
+    participants, video_events, survey = synthetic
+    reliability = compute_reliability(survey)
+    scores = construct_scores(survey)
+    confirmatory = confirmatory_post_only_ttest(scores)
+    exploratory_aov = exploratory_mixed_anova(scores)
+
+    save_markdown_table(reliability, report_path, "6. 신뢰도 (Cronbach's alpha, 구성개념×시점)")
     save_markdown_table(
-        entropy_aov[["Source", "F", "p_unc", "np2"]],
+        confirmatory,
         report_path,
-        "4b. [2차 가설] 집단×기간 혼합분산분석 — weightedEntropy(시간 가중, 오클릭 필터 적용)",
+        "7. [2차 가설(편향 자각) — 승인 설계(사후 1회)와 일치] 사후 단일측정 EXP vs CON 독립표본 t검정",
     )
     save_markdown_table(
-        entropy_aov_unweighted[["Source", "F", "p_unc", "np2"]],
+        exploratory_aov[["construct", "Source", "F", "p_unc", "np2"]],
         report_path,
-        "4c. 비교: 집단×기간 혼합분산분석 — entropy(1차 지표, 영상 개수 가중)",
+        "8. [탐색적 — 승인 설계(사후 1회)와 전제가 다름] 2×2 혼합분산분석",
     )
+    save_survey_figure(scores, out_dir)
 
-    save_figures(scores, period_diversity, args.out_dir, period_axis_label(video_events))
+    compute_period_diversity(video_events).to_csv(
+        os.path.join(out_dir, "period_diversity.csv"), index=False
+    )
+    confirmatory.to_csv(os.path.join(out_dir, "confirmatory_ttest.csv"), index=False)
+    exploratory_aov.to_csv(os.path.join(out_dir, "exploratory_mixed_anova.csv"), index=False)
 
-    period_diversity.to_csv(os.path.join(args.out_dir, "period_diversity.csv"), index=False)
-    confirmatory.to_csv(os.path.join(args.out_dir, "confirmatory_ttest.csv"), index=False)
-    exploratory_aov.to_csv(os.path.join(args.out_dir, "exploratory_mixed_anova.csv"), index=False)
-    entropy_aov.to_csv(os.path.join(args.out_dir, "entropy_trend_anova.csv"), index=False)
 
-    print(f"[analyze] {args.scenario} -> {report_path}")
+def report_header(scenario, report: dict, synthetic) -> str:
+    title = f"합성 데이터 분석 리허설 결과 — 시나리오: {scenario}" if scenario else "주 단위 분석 결과"
+    text = (
+        f"# {title}\n\n"
+        f"주 단위 리포트: 생성 {report.get('generatedAt')}, 집단 {report.get('groups')}, "
+        f"일정 {report.get('totalDays')}일(주 {report.get('daysPerPeriod')}일, 기준선 "
+        f"{report.get('baselineDays')}일), 참여자 {len(report.get('participants', []))}명, "
+        f"주 행 {len(report['rows'])}개, 설치 전이라 뺀 기록 "
+        f"{report.get('preInstallExcludedRecords')}건.\n"
+    )
+    if synthetic:
+        participants, video_events, survey = synthetic
+        text += (
+            f"\n합성 데이터 폴더: 참여자 {len(participants)}명, 시청 이벤트 {len(video_events)}건, "
+            f"설문 응답 {len(survey)}건.\n"
+        )
+    return text
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    weekly_path = args.weekly_report or os.path.join(args.data_dir, "weekly_report.json")
+    # 모형까지 먼저 계산해, 실패하면 출력 파일을 만들지 않는다
+    try:
+        report = load_weekly_report(weekly_path, os.environ.get("DB_ENCRYPTION_KEY"))
+        models = diversity_models(report["rows"], args.groups)
+    except (OSError, ValueError) as err:
+        print(f"[analyze] 주 분석을 할 수 없습니다: {err}", file=sys.stderr)
+        return 1
+    synthetic = load_data(args.data_dir) if args.data_dir else None
+
+    os.makedirs(args.out_dir, exist_ok=True)
+    report_path = os.path.join(args.out_dir, "report.md")
+    with open(report_path, "w", encoding="utf-8") as f:
+        f.write(report_header(args.scenario, report, synthetic))
+    write_diversity_sections(weekly_frame(report), models, args.groups, report_path, args.out_dir)
+    if synthetic:
+        write_survey_sections(synthetic, report_path, args.out_dir)
+
+    print(f"[analyze] -> {report_path}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
