@@ -15,8 +15,8 @@
  *      방지한다.
  *   4. 다른 참여자의 후보 세션은 전부 포함한다(표본 자체가 작아 일부러 뺄 이유가 없음).
  *   5. TEST 계정(TEST-EXP/TEST-CON) 세션은 제외하지 않되 isTestAccount로 표시만 한다.
- *   6. 출력에는 세션 ID·참여자 ID(가명)·그리드 셀·videoCount·entropy·categoryCount만 담고
- *      영상 제목 등 원문은 포함하지 않는다.
+ *   6. 출력에는 세션 ID·참여자 지문·그리드 셀·videoCount·entropy·categoryCount만 담고
+ *      영상 제목 등 원문은 포함하지 않는다. 참여자 원본 ID는 콘솔에도 내지 않는다.
  *
  * 사용:
  *   SOURCE_DB_PATH="C:\viewlens-data\backups\first\youtube_bias-20260908-080002.db" \
@@ -30,6 +30,8 @@ const Database = require("better-sqlite3-multiple-ciphers");
 require("dotenv").config({
   path: path.join(__dirname, "..", "..", "server", ".env"),
 });
+
+const { fingerprint } = require("../../server/scripts/fingerprint");
 
 const SOURCE_DB_PATH = process.env.SOURCE_DB_PATH || process.argv[2];
 const DB_ENCRYPTION_KEY = process.env.DB_ENCRYPTION_KEY;
@@ -207,8 +209,8 @@ function main() {
   const participantCounts = {};
   for (const s of selected) {
     gridCounts[s.gridKey] = (gridCounts[s.gridKey] ?? 0) + 1;
-    participantCounts[s.anonymousId] =
-      (participantCounts[s.anonymousId] ?? 0) + 1;
+    const participant = fingerprint(s.anonymousId);
+    participantCounts[participant] = (participantCounts[participant] ?? 0) + 1;
   }
 
   const output = {
@@ -217,7 +219,7 @@ function main() {
       minVideoCount: MIN_VIDEO_COUNT_FOR_SAMPLING,
       entropyThresholds: { p33: round3(p33), p66: round3(p66) },
       candidateTotal: enriched.length,
-      dominantParticipant: dominantId,
+      dominantParticipant: fingerprint(dominantId),
       dominantCandidateTotal: dominantTotal,
       dominantSelectedCap: cap,
       dominantSelectedCount,
@@ -228,7 +230,7 @@ function main() {
     participantCounts,
     sessions: selected.map((s) => ({
       sessionId: s.sessionId,
-      anonymousId: s.anonymousId,
+      participant: fingerprint(s.anonymousId),
       groupCode: s.groupCode,
       isTestAccount: s.isTestAccount,
       videoCount: s.videoCount,

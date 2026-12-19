@@ -7,13 +7,15 @@
  *
  * - SELF_NAME으로 지정한 문자열이 "이름+회차" 칸에 포함된 행은 본인 응답으로 분리한다.
  *   본인 응답은 검사-재검사(test-retest)용이지, 외부 평정자 풀에 섞지 않는다.
+ * - 평정자 이름은 콘솔·출력 파일 어디에도 내지 않는다. CSV 행 순서대로 외부 평정자는 R1, R2…,
+ *   본인 응답은 SELF1, SELF2…로 적는다.
  * - 외부 평정자끼리는 세션(S01~S28)별 점수의 평정자 간 일치도(쌍별 Spearman 상관의 평균)를 계산한다.
  * - 외부 평정자 평균 점수를 rating-key-*.json(entropy/gridKey)과
  *   embedding-cluster-diversity-averaged-*.json(clusterEntropy)에 매칭해 상관을 계산한다
  *   — 검증방법론 문서 4.2절의 준거타당도 확인 단계.
  *
  * 사용:
- *   CSV_PATH="C:\...\설문지 응답 시트1.csv" SELF_NAME="박혜린" node research/title-embedding/analyze-human-ratings.js
+ *   CSV_PATH="C:\...\설문지 응답 시트1.csv" SELF_NAME="본인 이름" node research/title-embedding/analyze-human-ratings.js
  *   (SELF_NAME을 생략하면 전부 외부 평정자로 취급하고 경고를 남긴다)
  */
 const fs = require("fs");
@@ -190,29 +192,34 @@ function main() {
       const v = Number((r[idx] || "").trim());
       scores[h] = Number.isFinite(v) ? v : null;
     }
-    return { name, scores };
+    // 이름은 본인 여부를 가리는 데만 쓰고 남기지 않는다
+    return { self: SELF_NAME !== null && name.includes(SELF_NAME), scores };
   });
+  let selfCount = 0;
+  let externalCount = 0;
+  for (const r of responses) {
+    r.rater = r.self ? `SELF${++selfCount}` : `R${++externalCount}`;
+  }
 
-  const selfResponses = SELF_NAME
-    ? responses.filter((r) => r.name.includes(SELF_NAME))
-    : [];
-  const externalResponses = SELF_NAME
-    ? responses.filter((r) => !r.name.includes(SELF_NAME))
-    : responses;
+  const selfResponses = responses
+    .filter((r) => r.self)
+    .map(({ rater, scores }) => ({ rater, scores }));
+  const externalResponses = responses.filter((r) => !r.self);
 
   if (!SELF_NAME) {
     console.warn(
       "[ratings] 경고: SELF_NAME이 지정되지 않아 모든 응답을 외부 평정자로 취급합니다.",
     );
+  } else if (selfResponses.length === 0) {
+    console.warn(
+      "[ratings] 경고: SELF_NAME과 맞는 응답이 없어 모든 응답을 외부 평정자로 취급합니다 — " +
+        "이름 칸에 적은 이름과 같은지 확인하세요.",
+    );
   }
   console.log(
     `[ratings] 총 응답 ${responses.length}개 (본인 ${selfResponses.length}개, 외부 ${externalResponses.length}개)`,
   );
-  for (const r of responses) {
-    console.log(
-      `  - "${r.name}"${SELF_NAME && r.name.includes(SELF_NAME) ? " [본인]" : ""}`,
-    );
-  }
+  console.log(`  - ${responses.map((r) => r.rater).join(", ")}`);
 
   if (externalResponses.length < 2) {
     fail(
@@ -231,8 +238,8 @@ function main() {
       if (a.some((v) => v === null) || b.some((v) => v === null)) continue;
       const rho = spearman(a, b);
       pairwise.push({
-        raterA: externalResponses[i].name,
-        raterB: externalResponses[j].name,
+        raterA: externalResponses[i].rater,
+        raterB: externalResponses[j].rater,
         rho,
       });
     }

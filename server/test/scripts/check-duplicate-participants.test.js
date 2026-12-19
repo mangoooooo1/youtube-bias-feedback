@@ -1,22 +1,28 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import Database from "better-sqlite3-multiple-ciphers";
 import crypto from "crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   run,
+  main,
   fingerprint,
 } from "../../scripts/check-duplicate-participants.js";
 
+const SCHEMA = `
+  CREATE TABLE participants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    anonymousId TEXT NOT NULL UNIQUE,
+    participantCode TEXT,
+    group_code TEXT NOT NULL,
+    installDate TEXT NOT NULL
+  );
+`;
+
 function createTestDb() {
   const db = new Database(":memory:");
-  db.exec(`
-    CREATE TABLE participants (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      anonymousId TEXT NOT NULL UNIQUE,
-      participantCode TEXT,
-      group_code TEXT NOT NULL,
-      installDate TEXT NOT NULL
-    );
-  `);
+  db.exec(SCHEMA);
   return db;
 }
 
@@ -215,5 +221,98 @@ describe("run", () => {
     expect(output).toContain("중복 참여코드 2건 발견");
     expect(output).toContain(`participantCode(지문)=${sha10("AAA-1111")}`);
     expect(output).toContain(`participantCode(지문)=${sha10("BBB-2222")}`);
+  });
+});
+
+describe("main — 암호화 DB 파일로 실행", () => {
+  const KEY = "test-key";
+  let dir;
+  let dbPath;
+
+  const openEncrypted = (p, options) => {
+    const db = new Database(p, options);
+    db.pragma("cipher = 'sqlcipher'");
+    db.key(Buffer.from(KEY));
+    return db;
+  };
+  // 저널 모드와 테이블 목록. 옛 방식(서버와 같은 쓰기 연결)이면 저널 모드가 바뀐다
+  const dbState = () => {
+    const db = openEncrypted(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      return {
+        journalMode: db.pragma("journal_mode", { simple: true }),
+        tables: db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+          )
+          .all()
+          .map((r) => r.name),
+      };
+    } finally {
+      db.close();
+    }
+  };
+  const loggedOutput = () =>
+    console.log.mock.calls.map((args) => args.join(" ")).join("\n");
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "check-duplicates-"));
+    dbPath = path.join(dir, "test.db");
+    const db = openEncrypted(dbPath);
+    db.exec(SCHEMA);
+    insertParticipant(db, {
+      anonymousId: "user-1",
+      participantCode: "QWE-K7M2",
+      groupCode: "EXP",
+      installDate: "2026-06-01T00:00:00+09:00",
+    });
+    insertParticipant(db, {
+      anonymousId: "user-2",
+      participantCode: "QWE-K7M2",
+      groupCode: "EXP",
+      installDate: "2026-06-10T00:00:00+09:00",
+    });
+    db.close();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("읽기 전용으로 열어 점검하고, DB의 저널 모드와 테이블은 그대로 둔다", () => {
+    const before = dbState();
+    expect(before.journalMode).toBe("delete");
+
+    main({ env: { DB_PATH: dbPath, DB_ENCRYPTION_KEY: KEY } });
+
+    expect(process.exitCode).toBeUndefined();
+    expect(loggedOutput()).toContain("중복 참여코드 1건 발견");
+    expect(dbState()).toEqual(before);
+  });
+
+  it("DB 파일이 없으면 새로 만들지 않고 실패로 끝난다", () => {
+    const missing = path.join(dir, "none.db");
+
+    main({ env: { DB_PATH: missing, DB_ENCRYPTION_KEY: KEY } });
+
+    expect(process.exitCode).toBe(1);
+    expect(fs.existsSync(missing)).toBe(false);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("DB 파일이 없습니다"),
+    );
+    expect(console.log).not.toHaveBeenCalled();
+  });
+
+  it("키가 없으면 열지 않고 실패로 끝난다", () => {
+    main({ env: { DB_PATH: dbPath } });
+
+    expect(process.exitCode).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("DB_ENCRYPTION_KEY"),
+    );
+    expect(console.log).not.toHaveBeenCalled();
   });
 });
