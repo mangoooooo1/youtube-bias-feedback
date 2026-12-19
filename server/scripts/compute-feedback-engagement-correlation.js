@@ -6,7 +6,8 @@
  * "열람 횟수"라는 변수 자체가 존재하지 않는다. TEST-EXP는 내부 테스트 자료라 뺀다.
  *
  * 변화량은 끝난 개입 기간들의 평균에서 기준선 기간(period_reviews.isBaseline=1)들의 평균을 뺀
- * 값이다. 값이 없는 기간은 평균에서 뺀다. 면담 후보 선정과 같은 정의다(period-entropy-change.js).
+ * 값이다. 값이 없는 기간과 유효 시청 영상이 없는 기간은 평균에서 뺀다. 면담 후보 선정과 같은
+ * 정의다(period-entropy-change.js).
  * weightedEntropy(오클릭 필터 + 시청 시간 가중, 1차 가설 지표)와 entropy(영상 개수 기준,
  * 보조 지표)를 함께 보고해 두 지표의 결론이 갈리는지 대조할 수 있게 한다.
  *
@@ -93,7 +94,7 @@ function run(db, { now = new Date() } = {}) {
     `SELECT openedAt, pastDayReviewViews FROM popup_events WHERE anonymousId = ?`,
   );
   const selectPeriods = db.prepare(
-    `SELECT periodIndex, periodEnd, isBaseline, entropy, weightedEntropy FROM period_reviews
+    `SELECT periodIndex, periodEnd, isBaseline, entropy, weightedEntropy, validVideoCount FROM period_reviews
      WHERE anonymousId = ? ORDER BY periodIndex ASC`,
   );
 

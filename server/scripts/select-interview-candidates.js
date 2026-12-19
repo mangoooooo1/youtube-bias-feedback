@@ -1,14 +1,14 @@
 /**
  * 면담 대상자 선정 지원 — 베이스라인 대비 개입기 엔트로피 변화량 기준 목적표집
  *
- * "ViewLens 연구 설문지·면담 질문지 최종본"(2026-08-05) 면담 진행 안내: "무작위가 아니라,
- * 베이스라인 대비 개입기 엔트로피 변화량이 큰 상위 2~3명과 변화가 거의 없었던 하위 2~3명을
- * 의도적으로 포함하는 목적표집으로 선정"(실험군·대조군 각 5명). 이 스크립트는 그 선정
- * 근거 수치(순위)만 만든다 — 최종 대상자 확정은 연구자가 출력을 보고 판단한다(자동 확정 아님,
- * 예: 연락 가능 여부·응답률 등 이 스크립트가 모르는 요인도 고려해야 하므로).
+ * 승인된 면담 진행 가이드는 실험군·대조군 각 5명만 정하고 선정 지표는 두지 않는다. 이 스크립트는
+ * 연구자가 변화량이 큰 쪽과 작은 쪽을 함께 볼 수 있게 순위와 수치만 만든다 — 최종 대상자는
+ * 연구자가 출력을 보고 정한다(자동 확정 아님, 예: 연락 가능 여부·응답률 등 이 스크립트가 모르는
+ * 요인도 고려해야 하므로).
  *
  * 변화량은 끝난 개입 기간들의 평균에서 기준선 기간(period_reviews.isBaseline=1)들의 평균을
- * 뺀 값이다. 값이 없는 기간은 평균에서 뺀다. 피드백 열람 상관 분석과 같은 정의다
+ * 뺀 값이다. 값이 없는 기간과 유효 시청 영상이 없는 기간은 평균에서 뺀다. 피드백 열람 상관
+ * 분석과 같은 정의다
  * (period-entropy-change.js). weightedEntropy(오클릭 필터 + 시청 시간 가중, 1차 가설 지표)
  * 변화량으로 정렬하고, entropy(영상 개수 기준, 보조 지표) 변화량도 함께 보고해 두 기준의
  * 상위/하위 순위가 갈리는 참여자가 있는지 연구자가 대조할 수 있게 한다.
@@ -21,7 +21,7 @@
  * 사용:
  *   node server/scripts/select-interview-candidates.js <DB 경로> [topN]
  *   (DB 경로는 SOURCE_DB_PATH로도 지정 가능. 그러면 첫 인자가 topN이다)
- *   topN 생략 시 3 (면담 가이드의 "상위 2~3명" 상한에 맞춤)
+ *   topN 생략 시 3 (상위·하위 각 3명이면 집단별 5명을 고를 여유가 있다)
  */
 const fs = require("fs");
 const path = require("path");
@@ -48,7 +48,7 @@ const GROUPS = { EXP: ["EXP"], CON: ["CON"] };
  * @throws {Error} 1 이상의 정수가 아닐 때
  */
 function parseTopN(raw) {
-  if (raw === undefined) return 3; // 인자 생략 시 기본값(면담 가이드의 "상위 2~3명" 상한)
+  if (raw === undefined) return 3; // 인자 생략 시 기본값(상위·하위 각 3명)
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0) {
     throw new Error(
@@ -101,7 +101,7 @@ function buildGroupCandidates(db, selectPeriods, groupCodes, topN) {
 /** 집단별 변화량 순위와 상위·하위 topN */
 function run(db, { topN, now = new Date() }) {
   const selectPeriods = db.prepare(
-    `SELECT periodIndex, isBaseline, entropy, weightedEntropy FROM period_reviews
+    `SELECT periodIndex, isBaseline, entropy, weightedEntropy, validVideoCount FROM period_reviews
      WHERE anonymousId = ? ORDER BY periodIndex ASC`,
   );
 
