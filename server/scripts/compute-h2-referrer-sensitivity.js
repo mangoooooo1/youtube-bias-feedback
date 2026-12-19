@@ -111,15 +111,29 @@ function loadEntries(db, anonymousId) {
   }));
 }
 
+/** 끝난 기간마다 그 기간 날짜(KST)에 본 기록으로 computePeriod를 계산한 행 */
+function periodRows(
+  entries,
+  installDate,
+  { now, schedule = STUDY_SCHEDULE },
+  computePeriod,
+) {
+  return completedPeriods(installDate, now, schedule).map((period) => ({
+    ...period,
+    ...computePeriod(
+      entries.filter((e) => {
+        const date = kstDateStr(new Date(e.watchedAt));
+        return date >= period.periodStart && date <= period.periodEnd;
+      }),
+    ),
+  }));
+}
+
 /**
  * 참여자 × 완료된 기간마다 computePeriod(그 기간 영상 기록)를 계산한 리포트.
  * 측정 정의 기준 민감도 분석(compute-h2-measurement-sensitivity.js)도 같은 틀을 쓴다.
  */
-function buildPeriodReport(
-  db,
-  { groups, now = new Date(), schedule = STUDY_SCHEDULE },
-  computePeriod,
-) {
+function buildPeriodReport(db, { groups, now = new Date() }, computePeriod) {
   const placeholders = groups.map(() => "?").join(",");
   const participants = db
     .prepare(
@@ -131,16 +145,16 @@ function buildPeriodReport(
   const rows = [];
   for (const p of participants) {
     const entries = loadEntries(db, p.anonymousId);
-    for (const period of completedPeriods(p.installDate, now, schedule)) {
-      const inPeriod = entries.filter((e) => {
-        const date = kstDateStr(new Date(e.watchedAt));
-        return date >= period.periodStart && date <= period.periodEnd;
-      });
+    for (const row of periodRows(
+      entries,
+      p.installDate,
+      { now },
+      computePeriod,
+    )) {
       rows.push({
         participant: fingerprint(p.anonymousId),
         groupCode: p.groupCode,
-        ...period,
-        ...computePeriod(inPeriod),
+        ...row,
       });
     }
   }
@@ -148,9 +162,9 @@ function buildPeriodReport(
   return {
     generatedAt: now.toISOString(),
     groups,
-    totalDays: schedule.totalDays,
-    daysPerPeriod: schedule.daysPerPeriod,
-    baselineDays: schedule.baselineDays,
+    totalDays: TOTAL_DAYS,
+    daysPerPeriod: DAYS_PER_PERIOD,
+    baselineDays: BASELINE_DAYS,
     rows,
   };
 }
@@ -221,8 +235,10 @@ module.exports = {
   computePeriodSensitivity,
   completedPeriods,
   loadEntries,
+  periodRows,
   buildPeriodReport,
   run,
   main,
   DEFAULT_GROUPS,
+  STUDY_SCHEDULE,
 };

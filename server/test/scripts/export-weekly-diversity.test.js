@@ -12,6 +12,7 @@ import {
   DEFAULT_GROUPS,
   computePeriodSensitivity,
 } from "../../scripts/compute-h2-referrer-sensitivity.js";
+import { fingerprint } from "../../scripts/fingerprint.js";
 import { aggregateViewing } from "../../pipeline/viewing-aggregate.js";
 import {
   TOTAL_DAYS,
@@ -113,11 +114,14 @@ describe("computePeriodExport — 기간 하나의 값", () => {
   });
 });
 
-/** 참여자·영상 기록으로 메모리 DB를 만든다 */
+/**
+ * 참여자·영상 기록으로 메모리 DB를 만든다.
+ * 참여자 [ID, 집단, 설치일, 참여 코드(없으면 null)], 기록 [ID, 영상, 시각, 시청 초(기본 100)]
+ */
 function makeDb(participants, events) {
   const db = new Database(":memory:");
   db.exec(`
-    CREATE TABLE participants (anonymousId TEXT, group_code TEXT, installDate TEXT);
+    CREATE TABLE participants (anonymousId TEXT, group_code TEXT, installDate TEXT, participantCode TEXT);
     CREATE TABLE video_events (
       anonymousId TEXT, videoId TEXT, watchedAt TEXT, watchedSeconds REAL,
       wasBackgrounded INTEGER, referrerType TEXT, relatedTrigger TEXT,
@@ -125,15 +129,20 @@ function makeDb(participants, events) {
     );
     CREATE TABLE video_metadata (videoId TEXT PRIMARY KEY, categoryId TEXT, durationSeconds INTEGER);
   `);
-  const addP = db.prepare("INSERT INTO participants VALUES (?,?,?)");
-  for (const p of participants) addP.run(...p);
+  const addP = db.prepare("INSERT INTO participants VALUES (?,?,?,?)");
+  for (const [id, group, installDate, code = null] of participants) {
+    addP.run(id, group, installDate, code);
+  }
   const addM = db.prepare("INSERT INTO video_metadata VALUES (?,?,?)");
   addM.run("v10", "10", 600);
   addM.run("v20", "20", 600);
+  addM.run("vNone", null, 600);
   const addE = db.prepare(
-    "INSERT INTO video_events (anonymousId, videoId, watchedAt, watchedSeconds, wasBackgrounded, referrerType) VALUES (?,?,?,100,0,'home_feed')",
+    "INSERT INTO video_events (anonymousId, videoId, watchedAt, watchedSeconds, wasBackgrounded, referrerType) VALUES (?,?,?,?,0,'home_feed')",
   );
-  for (const e of events) addE.run(...e);
+  for (const [id, videoId, watchedAt, seconds = 100] of events) {
+    addE.run(id, videoId, watchedAt, seconds);
+  }
   return db;
 }
 
@@ -265,5 +274,133 @@ describe("run — 본 연구 일정(42일, 기간 7일, 기준선 14일)", () =>
       schedule: MAIN_SCHEDULE,
     });
     expect(rows.map((r) => r.periodIndex)).toEqual([1, 2]);
+  });
+
+  it("사람마다 기준선·개입기에서 weightedEntropy가 있는 주 수를 낸다", () => {
+    db = makeDb(
+      [["anon-exp", "EXP", INSTALL]],
+      [
+        ["anon-exp", "v10", atDay(0)], // 1주: 점수 있음
+        ["anon-exp", "v10", atDay(7), 5], // 2주: 잠깐 본 영상만 → 점수 없음
+        ["anon-exp", "v20", atDay(14)], // 3주: 점수 있음
+        ["anon-exp", "vNone", atDay(21)], // 4주: 분야 모름 → 점수 없음
+        ["anon-exp", "v10", atDay(35)], // 6주: 점수 있음
+      ],
+    );
+    const r = run(db, {
+      groups: ["EXP"],
+      now: new Date(atDay(50)),
+      schedule: MAIN_SCHEDULE,
+    });
+    expect(r.rows.map((row) => row.weightedEntropy !== null)).toEqual([
+      true,
+      false,
+      true,
+      false,
+      false,
+      true,
+    ]);
+    expect(r.participants).toEqual([
+      expect.objectContaining({
+        baselineScoredPeriods: 1,
+        interventionScoredPeriods: 2,
+      }),
+    ]);
+  });
+});
+
+describe("run — 한 사람 단위(두 기기·차수)", () => {
+  let db;
+  afterEach(() => db?.close());
+
+  const now = new Date(atDay(TOTAL_DAYS + 10, "12:00:00"));
+  // 두 번째 기기는 다음 주(09-08)에 설치했다. DB에는 먼저 들어 있다
+  const LATER_INSTALL = `${kstDay(INSTALL, 7)}T00:00:00+09:00`;
+  const setup = () => {
+    db = makeDb(
+      [
+        ["anon-a2", "EXP", LATER_INSTALL, "VL-AAAA"],
+        ["anon-a1", "EXP", INSTALL, "VL-AAAA"],
+        ["anon-b1", "CON", INSTALL, null],
+        ["anon-b2", "CON", INSTALL, null],
+      ],
+      [
+        ["anon-a1", "v10", atDay(0)],
+        // 먼저 설치한 기기로는 2구간 첫날, 나중 기기로는 설치 전
+        ["anon-a2", "v20", atDay(DAYS_PER_PERIOD)],
+      ],
+    );
+    return run(db, { groups: DEFAULT_GROUPS, now });
+  };
+  const personOf = (r, id) =>
+    r.participants.find((p) => p.participant === fingerprint(id));
+
+  it("같은 참여 코드의 두 ID는 한 사람이 되고, 먼저 설치한 기기 ID의 지문으로 나온다", () => {
+    const r = setup();
+    const a = personOf(r, "anon-a1");
+    expect(a.deviceCount).toBe(2);
+    expect(personOf(r, "anon-a2")).toBeUndefined();
+    expect(
+      r.rows.filter((row) => row.participant === a.participant),
+    ).toHaveLength(TOTAL_PERIODS);
+  });
+
+  it("두 기기 기록을 합쳐 먼저 설치한 기기의 기간으로 나눈다", () => {
+    const r = setup();
+    const rows = r.rows.filter(
+      (row) => row.participant === fingerprint("anon-a1"),
+    );
+    expect(rows[0].periodStart).toBe(kstDay(INSTALL, 0));
+    expect(rows.map((row) => row.validCount)).toEqual(
+      rows.map((_, i) => (i < 2 ? 1 : 0)),
+    );
+  });
+
+  it("차수는 먼저 설치한 날이 든 주의 월요일이고 행마다 붙는다", () => {
+    const r = setup();
+    // 09-01(화) 설치 → 08-31(월)
+    expect(personOf(r, "anon-a1").cohort).toBe("2026-08-31");
+    expect(r.rows.every((row) => row.cohort === "2026-08-31")).toBe(true);
+  });
+
+  it("참여 코드가 없는 ID는 서로 묶지 않고 각자 한 사람이다", () => {
+    const r = setup();
+    expect(r.participants).toHaveLength(3);
+    expect(personOf(r, "anon-b1").deviceCount).toBe(1);
+    expect(personOf(r, "anon-b2").deviceCount).toBe(1);
+  });
+
+  it("출력에 원본 ID와 참여 코드가 없다", () => {
+    const text = JSON.stringify(setup());
+    expect(text).not.toContain("anon-");
+    expect(text).not.toContain("VL-AAAA");
+  });
+
+  it("설치일을 읽을 수 없는 참여자가 있으면 인원수만 알리고 멈춘다", () => {
+    db = makeDb([["anon-bad", "EXP", "not-a-date", "VL-BAD1"]], []);
+    let error;
+    try {
+      run(db, { now });
+    } catch (err) {
+      error = err;
+    }
+    expect(error.message).toMatch(/설치일을 읽을 수 없는.*1명/);
+    expect(error.message).not.toContain("anon-bad");
+    expect(error.message).not.toContain("VL-BAD1");
+  });
+
+  it("두 ID의 지문이 겹치면 다른 사람을 한 사람으로 세지 않도록 멈춘다", () => {
+    // 지문(앞 10자)이 같은 두 ID를 미리 찾아 둔 값
+    const A = "anon-collide-301869";
+    const B = "anon-collide-921556";
+    expect(fingerprint(A)).toBe(fingerprint(B));
+    db = makeDb(
+      [
+        [A, "EXP", INSTALL, "VL-COL1"],
+        [B, "CON", INSTALL, "VL-COL2"],
+      ],
+      [],
+    );
+    expect(() => run(db, { now })).toThrow("지문이 겹치는");
   });
 });
