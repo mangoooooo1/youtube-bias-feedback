@@ -1,0 +1,104 @@
+{
+  "generatedAt": "2026-03-01T00:00:00.000Z",
+  "groups": ["EXP", "CON"],
+  "totalDays": 42,
+  "daysPerPeriod": 7,
+  "baselineDays": 14,
+  "preInstallExcludedRecords": 0,
+  "participants": [
+    {
+      "participant": "SYN-EXP-01",
+      "groupCode": "EXP",
+      "cohort": "2026-01-05",
+      "deviceCount": 1,
+      "baselineScoredPeriods": 1,
+      "interventionScoredPeriods": 0,
+      "delayContaminated": false,
+      "delayContaminatedDays": 0
+    },
+    {
+      "participant": "SYN-CON-01",
+      "groupCode": "CON",
+      "cohort": "2026-01-05",
+      "deviceCount": 2,
+      "baselineScoredPeriods": 1,
+      "interventionScoredPeriods": 1,
+      "delayContaminated": null,
+      "delayContaminatedDays": null
+    }
+  ],
+  "rows": [
+    {
+      "participant": "SYN-EXP-01",
+      "groupCode": "EXP",
+      "cohort": "2026-01-05",
+      "periodIndex": 1,
+      "periodStart": "2026-01-05",
+      "periodEnd": "2026-01-11",
+      "isBaseline": 1,
+      "validCount": 12,
+      "entropy": 2.1,
+      "weightedEntropy": 1.95,
+      "noWatchCap": { "validCount": 12, "weightedEntropy": 1.9 },
+      "directSearch": {
+        "excludedCount": 2,
+        "validCount": 10,
+        "weightedEntropy": 1.8
+      }
+    },
+    {
+      "participant": "SYN-EXP-01",
+      "groupCode": "EXP",
+      "cohort": "2026-01-05",
+      "periodIndex": 3,
+      "periodStart": "2026-01-19",
+      "periodEnd": "2026-01-25",
+      "isBaseline": 0,
+      "validCount": 0,
+      "entropy": null,
+      "weightedEntropy": null,
+      "noWatchCap": { "validCount": 0, "weightedEntropy": null },
+      "directSearch": {
+        "excludedCount": 0,
+        "validCount": 0,
+        "weightedEntropy": null
+      }
+    },
+    {
+      "participant": "SYN-CON-01",
+      "groupCode": "CON",
+      "cohort": "2026-01-05",
+      "periodIndex": 1,
+      "periodStart": "2026-01-05",
+      "periodEnd": "2026-01-11",
+      "isBaseline": 1,
+      "validCount": 8,
+      "entropy": 1.5,
+      "weightedEntropy": 1.42,
+      "noWatchCap": { "validCount": 8, "weightedEntropy": 1.4 },
+      "directSearch": {
+        "excludedCount": 1,
+        "validCount": 7,
+        "weightedEntropy": 1.3
+      }
+    },
+    {
+      "participant": "SYN-CON-01",
+      "groupCode": "CON",
+      "cohort": "2026-01-05",
+      "periodIndex": 3,
+      "periodStart": "2026-01-19",
+      "periodEnd": "2026-01-25",
+      "isBaseline": 0,
+      "validCount": 9,
+      "entropy": 1.6,
+      "weightedEntropy": 1.55,
+      "noWatchCap": { "validCount": 9, "weightedEntropy": 1.5 },
+      "directSearch": {
+        "excludedCount": 0,
+        "validCount": 9,
+        "weightedEntropy": 1.55
+      }
+    }
+  ]
+}

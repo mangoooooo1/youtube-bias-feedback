@@ -9,14 +9,18 @@
 # this file must stay pure ASCII.
 #
 # Direct dependencies: numpy, pandas, scipy, statsmodels, pingouin,
-# matplotlib, tabulate. Everything below that line is a transitive
-# dependency pulled in by those seven, pinned too so that fig.savefig(...png)
-# output (matplotlib uses Pillow internally for PNG encoding) is reproducible
-# and not left to whatever version the resolver happens to pick.
+# matplotlib, tabulate, cryptography. Everything below that line is a
+# transitive dependency pulled in by those eight, pinned too so that
+# fig.savefig(...png) output (matplotlib uses Pillow internally for PNG
+# encoding) is reproducible and not left to whatever version the resolver
+# happens to pick.
 #
-# This list is the exact `pip freeze` of a venv where only the 7 direct
-# dependencies above were installed, so it is this rehearsal's precise
-# dependency closure - no unrelated packages from elsewhere on the machine.
+# The first 7 direct dependencies and their closure are the exact
+# `pip freeze` of a venv where only those 7 were installed, so it is this
+# rehearsal's precise dependency closure - no unrelated packages from
+# elsewhere on the machine. cryptography (to decrypt the server's encrypted
+# weekly export) was added later; its closure is cffi and pycparser, pinned
+# to the versions the tests were run with.
 numpy==1.26.4
 pandas==3.0.1
 scipy==1.17.1
@@ -24,8 +28,10 @@ statsmodels==0.15.0
 pingouin==0.6.1
 matplotlib==3.11.2
 tabulate==0.10.0
+cryptography==46.0.5
 
-# --- transitive dependencies pulled in by the 7 packages above ---
+# --- transitive dependencies pulled in by the 8 packages above ---
+cffi==2.0.0
 cloudpickle==3.1.2
 contourpy==1.3.3
 cycler==0.12.1
@@ -39,6 +45,7 @@ packaging==26.3
 pandas-flavor==0.8.1
 patsy==1.0.3
 pillow==12.3.0
+pycparser==3.0
 pyparsing==3.3.2
 python-dateutil==2.9.0.post0
 scikit-learn==1.9.1

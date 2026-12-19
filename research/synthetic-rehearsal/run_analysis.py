@@ -18,7 +18,9 @@ survey_responses.csv를 읽어, 실제 논문 Results 절에 들어갈 골격을
 from __future__ import annotations
 
 import argparse
+import json
 import os
+from base64 import b64decode
 
 import matplotlib
 
@@ -26,6 +28,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 import pingouin as pg
+import statsmodels.formula.api as smf
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 # 그림에 한글 라벨을 쓰므로, DejaVu Sans(기본값)가 아니라 한글이 지원되는 시스템 폰트를
 # 지정한다. Windows 기준 "맑은 고딕"을 우선 사용 — 다른 OS에서 실행한다면 이 값을 그
@@ -55,6 +61,43 @@ def load_data(data_dir: str):
         )
 
     return participants, video_events, survey
+
+
+WEEKLY_EXPORT_FORMAT = "viewlens-weekly-diversity-v1"
+
+
+def decrypt_weekly_export(box: dict, key: str) -> dict:
+    """서버 decryptExport와 같은 방식(scrypt → AES-256-GCM)으로 반출 봉투를 푼다."""
+    kdf = box.get("kdf") or {}
+    if (
+        box.get("format") != WEEKLY_EXPORT_FORMAT
+        or kdf.get("name") != "scrypt"
+        or box.get("cipher") != "aes-256-gcm"
+    ):
+        raise ValueError("주 단위 반출 파일 형식이 아닙니다.")
+    derived = Scrypt(
+        salt=b64decode(kdf["salt"]), length=32, n=kdf["N"], r=kdf["r"], p=kdf["p"]
+    ).derive(key.encode("utf-8"))
+    try:
+        plain = AESGCM(derived).decrypt(
+            b64decode(box["iv"]), b64decode(box["ciphertext"]) + b64decode(box["tag"]), None
+        )
+    except InvalidTag:
+        raise ValueError("키가 틀렸거나 파일 내용이 바뀌어 풀 수 없습니다.") from None
+    return json.loads(plain.decode("utf-8"))
+
+
+def load_weekly_report(path: str, key: str | None = None) -> dict:
+    """주 단위 리포트를 읽는다. 서버 반출(암호화 봉투)은 DB 키로 풀고, 합성 리포트(평문)는 그대로 읽는다."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if "format" in data:
+        if not key:
+            raise ValueError("암호화된 반출이라 키가 필요합니다.")
+        data = decrypt_weekly_export(data, key)
+    if not isinstance(data.get("rows"), list):
+        raise ValueError("주 단위 리포트에 rows가 없습니다.")
+    return data
 
 
 # ── 1. 신뢰도 ────────────────────────────────────────────────────────────
@@ -178,6 +221,53 @@ def entropy_trend_mixed_anova(period_diversity: pd.DataFrame, value_col: str) ->
         subject="anonymousId",
     )
     return aov, excluded
+
+
+INTERACTION_TERM = "exp:intervention"
+
+
+def weekly_lmm(
+    rows: list, value_col: str = "weightedEntropy", exp_group: str = "EXP", con_group: str = "CON"
+) -> dict:
+    """[주 분석] 참여자×주 선형혼합모형(REML). 고정효과: 집단, 개입기, 집단×개입기 / 무선효과: 참여자 절편.
+    점수가 없는 주는 그 주만 빼고, 그 참여자의 다른 주는 그대로 쓴다.
+    """
+    data = pd.DataFrame(rows)
+    found = set(data["groupCode"])
+    if found != {exp_group, con_group}:
+        raise ValueError(f"집단은 {exp_group}·{con_group} 둘이어야 합니다: {sorted(found)}")
+    scored = data[data[value_col].notna()].copy()
+    scored[value_col] = scored[value_col].astype(float)
+    scored["exp"] = (scored["groupCode"] == exp_group).astype(int)
+    scored["intervention"] = 1 - scored["isBaseline"].astype(int)
+
+    fit = smf.mixedlm(
+        f"{value_col} ~ exp * intervention", scored, groups=scored["participant"]
+    ).fit(reml=True)
+    terms = fit.fe_params.index
+    ci = fit.conf_int().loc[terms]
+    table = pd.DataFrame(
+        {
+            "term": terms,
+            "coef": fit.fe_params.values,
+            "se": fit.bse_fe.loc[terms].values,
+            "p": fit.pvalues.loc[terms].values,
+            "ciLow": ci[0].values,
+            "ciHigh": ci[1].values,
+        }
+    )
+    used = scored["participant"].nunique()
+    return {
+        "interaction": table.set_index("term").loc[INTERACTION_TERM].to_dict(),
+        "fixedEffects": table,
+        "participantVariance": float(fit.cov_re.iloc[0, 0]),
+        "residualVariance": float(fit.scale),
+        "participants": used,
+        "participantsWithoutScore": data["participant"].nunique() - used,
+        "weeks": len(scored),
+        "droppedWeeks": len(data) - len(scored),
+        "converged": bool(fit.converged),
+    }
 
 
 # ── 5. 출력 ───────────────────────────────────────────────────────────────

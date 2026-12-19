@@ -8,9 +8,16 @@ isValidWatch/calculateDistribution의 프로덕션 규칙(계측 실패 시 보�
 합성 일정(6주, 기준선 2주)과 서버 주 단위 반출과 같은 틀의 합성 리포트, 기간 수를
 데이터에서 읽는 혼합분산분석 완전 사례 판정도 함께 확인한다.
 
+주 단위 반출 읽기(서버가 암호화한 봉투 포함)와 주 단위 선형혼합모형의 효과 복원·
+빠진 주 처리도 확인한다. fixtures/weekly_report_encrypted.json은 합성 평문 픽스처를
+서버 encryptExport로 암호화한 것이다(키 test-key-not-a-secret). 다시 만들 때:
+  node -e "const fs=require('fs');const {encryptExport}=require('../../server/scripts/export-weekly-diversity.js');fs.writeFileSync('fixtures/weekly_report_encrypted.json',encryptExport(JSON.parse(fs.readFileSync('fixtures/weekly_report_plain.json','utf8')),'test-key-not-a-secret'))"
+  (그 뒤 저장소 루트에서 prettier --write research/synthetic-rehearsal/fixtures/)
+
 실행: python -m unittest test_run_analysis -v
 """
 
+import base64
 import json
 import os
 import shutil
@@ -32,8 +39,15 @@ from run_analysis import (
     compute_period_diversity,
     entropy_trend_mixed_anova,
     load_data,
+    load_weekly_report,
     period_axis_label,
+    weekly_lmm,
 )
+
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+PLAIN_FIXTURE = os.path.join(FIXTURES, "weekly_report_plain.json")
+ENCRYPTED_FIXTURE = os.path.join(FIXTURES, "weekly_report_encrypted.json")
+FIXTURE_KEY = "test-key-not-a-secret"
 
 
 def write_csv(path, rows, columns):
@@ -390,6 +404,189 @@ class TestPeriodAxisLabel(unittest.TestCase):
 
     def test_without_baseline_column(self):
         self.assertEqual(period_axis_label(pd.DataFrame({"periodIndex": [1, 2]})), "기간")
+
+
+class TestLoadWeeklyReport(unittest.TestCase):
+    """합성 리포트(평문)와 서버가 암호화한 반출 봉투를 모두 읽는다."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        with open(PLAIN_FIXTURE, encoding="utf-8") as f:
+            self.plain = json.load(f)
+        with open(ENCRYPTED_FIXTURE, encoding="utf-8") as f:
+            self.box = json.load(f)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _write(self, data):
+        path = os.path.join(self.tmp_dir, "report.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return path
+
+    def test_reads_plain_report(self):
+        self.assertEqual(load_weekly_report(PLAIN_FIXTURE), self.plain)
+
+    def test_decrypts_envelope_made_by_server(self):
+        self.assertEqual(load_weekly_report(ENCRYPTED_FIXTURE, FIXTURE_KEY), self.plain)
+
+    def test_wrong_key_fails(self):
+        with self.assertRaisesRegex(ValueError, "키가 틀렸거나"):
+            load_weekly_report(ENCRYPTED_FIXTURE, "wrong-key")
+
+    def test_changed_ciphertext_fails(self):
+        raw = bytearray(base64.b64decode(self.box["ciphertext"]))
+        raw[0] ^= 1
+        box = {**self.box, "ciphertext": base64.b64encode(bytes(raw)).decode()}
+        with self.assertRaisesRegex(ValueError, "키가 틀렸거나"):
+            load_weekly_report(self._write(box), FIXTURE_KEY)
+
+    def test_envelope_without_key_fails(self):
+        with self.assertRaisesRegex(ValueError, "키가 필요"):
+            load_weekly_report(ENCRYPTED_FIXTURE)
+
+    def test_unknown_envelope_format_fails(self):
+        for box in (
+            {**self.box, "format": "other-format"},
+            {**self.box, "kdf": {**self.box["kdf"], "name": "pbkdf2"}},
+            {**self.box, "cipher": "aes-128-gcm"},
+        ):
+            with self.assertRaisesRegex(ValueError, "형식이 아닙니다"):
+                load_weekly_report(self._write(box), FIXTURE_KEY)
+
+    def test_report_without_rows_fails(self):
+        with self.assertRaisesRegex(ValueError, "rows가 없습니다"):
+            load_weekly_report(self._write({"participants": []}))
+
+
+TRUE_INTERACTION = 0.4
+TRUE_INTERVENTION = 0.05
+PARTICIPANT_SD = 0.3
+
+
+def _known_effect_rows(interaction, seed=0, n_per_group=40, missing=()):
+    """효과를 아는 참여자×주 행. 참여자 절편 SD 0.3, 주 잡음 SD 0.1, 6주 중 1~2주 기준선."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for group in ("EXP", "CON"):
+        for i in range(n_per_group):
+            participant = f"{group}-{i}"
+            intercept = rng.normal(0, PARTICIPANT_SD)
+            for week in range(1, 7):
+                intervention = 0 if week <= 2 else 1
+                value = (
+                    2.3
+                    + intercept
+                    + TRUE_INTERVENTION * intervention
+                    + interaction * (group == "EXP") * intervention
+                    + rng.normal(0, 0.1)
+                )
+                rows.append(
+                    {
+                        "participant": participant,
+                        "groupCode": group,
+                        "periodIndex": week,
+                        "isBaseline": 1 - intervention,
+                        "weightedEntropy": None if (participant, week) in missing else value,
+                    }
+                )
+    return rows
+
+
+def _term(result, term):
+    return result["fixedEffects"].set_index("term").loc[term]
+
+
+class TestWeeklyLmm(unittest.TestCase):
+    """주 단위 선형혼합모형이 아는 효과를 되찾고, 빠진 주는 그 주만 뺀다."""
+
+    def assertCovers(self, ci_low, ci_high, value):
+        self.assertLessEqual(ci_low, value)
+        self.assertGreaterEqual(ci_high, value)
+
+    def test_recovers_known_interaction(self):
+        result = weekly_lmm(_known_effect_rows(TRUE_INTERACTION))
+        inter = result["interaction"]
+        self.assertCovers(inter["ciLow"], inter["ciHigh"], TRUE_INTERACTION)
+        self.assertLess(abs(inter["coef"] - TRUE_INTERACTION), 0.05)
+        self.assertLess(inter["p"], 1e-6)
+        intervention = _term(result, "intervention")
+        self.assertCovers(intervention["ciLow"], intervention["ciHigh"], TRUE_INTERVENTION)
+        # 참여자 무선효과가 개인차(분산 0.09)를 잡아야 잔차에는 주 잡음(분산 0.01)만 남는다
+        self.assertTrue(0.045 < result["participantVariance"] < 0.18)
+        self.assertTrue(0.007 < result["residualVariance"] < 0.014)
+        self.assertEqual(
+            list(result["fixedEffects"]["term"]),
+            ["Intercept", "exp", "intervention", "exp:intervention"],
+        )
+        self.assertTrue(result["converged"])
+        self.assertEqual((result["participants"], result["weeks"]), (80, 480))
+
+    def test_zero_interaction_is_not_found(self):
+        inter = weekly_lmm(_known_effect_rows(0.0))["interaction"]
+        self.assertCovers(inter["ciLow"], inter["ciHigh"], 0.0)
+
+    def test_participants_with_missing_weeks_stay_and_only_those_weeks_drop(self):
+        missing = {("EXP-0", 4), ("CON-1", 1), ("CON-1", 2)}
+        missing |= {("EXP-2", week) for week in range(1, 7)}
+        result = weekly_lmm(_known_effect_rows(TRUE_INTERACTION, missing=missing))
+        # 기준선 두 주가 다 빠진 CON-1도 개입 주로 남는다. 모든 주가 빠진 EXP-2만 없다
+        self.assertEqual(result["participants"], 79)
+        self.assertEqual(result["participantsWithoutScore"], 1)
+        self.assertEqual((result["weeks"], result["droppedWeeks"]), (471, 9))
+        inter = result["interaction"]
+        self.assertCovers(inter["ciLow"], inter["ciHigh"], TRUE_INTERACTION)
+
+    def test_other_value_column_and_group_codes(self):
+        rows = [
+            {
+                **r,
+                "groupCode": "TEST-" + r["groupCode"],
+                "entropy": r["weightedEntropy"],
+                "weightedEntropy": None,
+            }
+            for r in _known_effect_rows(TRUE_INTERACTION)
+        ]
+        result = weekly_lmm(rows, value_col="entropy", exp_group="TEST-EXP", con_group="TEST-CON")
+        expected = weekly_lmm(_known_effect_rows(TRUE_INTERACTION))
+        self.assertAlmostEqual(result["interaction"]["coef"], expected["interaction"]["coef"])
+
+    def test_rejects_other_or_missing_groups(self):
+        rows = _known_effect_rows(TRUE_INTERACTION)
+        with self.assertRaisesRegex(ValueError, "둘이어야"):
+            weekly_lmm(rows + [{**rows[0], "groupCode": "TEST-EXP"}])
+        with self.assertRaisesRegex(ValueError, "둘이어야"):
+            weekly_lmm([r for r in rows if r["groupCode"] == "EXP"])
+
+
+class TestWeeklyLmmOnSyntheticReport(unittest.TestCase):
+    """생성기 리포트를 파일로 쓰고 읽어 주 분석까지. effect는 실험군 쪽 효과, null은 효과 없음."""
+
+    def _lmm_from_report_file(self, scenario):
+        rng = np.random.default_rng(42)
+        participants = make_participants(rng)
+        report = make_weekly_report(
+            participants, make_video_events(rng, participants, scenario), "2026-03-01T00:00:00.000Z"
+        )
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp_dir, "weekly_report.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(report, f)
+            return weekly_lmm(load_weekly_report(path)["rows"])
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_effect_scenario_finds_positive_interaction(self):
+        inter = self._lmm_from_report_file("effect")["interaction"]
+        self.assertGreater(inter["ciLow"], 0)
+        self.assertLess(inter["p"], 0.05)
+
+    def test_null_scenario_interval_contains_zero(self):
+        inter = self._lmm_from_report_file("null")["interaction"]
+        self.assertLessEqual(inter["ciLow"], 0)
+        self.assertGreaterEqual(inter["ciHigh"], 0)
 
 
 if __name__ == "__main__":
