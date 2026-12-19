@@ -51,7 +51,7 @@ const EXCLUSIONS = {
 
 /**
  * 한 기간의 영상 기록으로 주 분석과 제외 조건별 weightedEntropy를 계산한다. 순수 함수.
- * excludedCount는 제외 조건에 걸린 시청 수(잠깐 본 영상 포함)다.
+ * excludedCount는 제외 조건에 걸린 시청 수(잠깐 본 영상 포함), validCount는 빼고 남은 유효 시청 수다.
  * 멈췄다 이어 본 기록은 먼저 한 시청으로 합쳐, 맨 앞 기록의 유입 경로로 함께 빼거나 남긴다.
  */
 function computePeriodSensitivity(records) {
@@ -63,9 +63,11 @@ function computePeriodSensitivity(records) {
   };
   for (const [name, isExcluded] of Object.entries(EXCLUSIONS)) {
     const kept = entries.filter((e) => !isExcluded(e));
+    const keptAggregate = aggregateViewing(kept);
     result[name] = {
       excludedCount: entries.length - kept.length,
-      weightedEntropy: aggregateViewing(kept).weightedEntropy,
+      validCount: keptAggregate.validCount,
+      weightedEntropy: keptAggregate.weightedEntropy,
     };
   }
   return result;
