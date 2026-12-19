@@ -124,9 +124,14 @@ describe("computePeriodExport — 기간 하나의 값", () => {
 /**
  * 참여자·영상 기록으로 메모리 DB를 만든다.
  * 참여자 [ID, 집단, 설치일, 참여 코드(없으면 null)], 기록 [ID, 영상, 시각, 시청 초(기본 100)]
+ * 오늘 리뷰 이력 [ID, 리뷰 날짜, 영상 수]는 넣은 순서가 생성 순서다.
  * file·key를 주면 암호화 DB 파일로 만든다.
  */
-function makeDb(participants, events, { file = ":memory:", key } = {}) {
+function makeDb(
+  participants,
+  events,
+  { file = ":memory:", key, reviews = [] } = {},
+) {
   const db = new Database(file);
   if (key) {
     db.pragma("cipher = 'sqlcipher'");
@@ -140,7 +145,15 @@ function makeDb(participants, events, { file = ":memory:", key } = {}) {
       eventId TEXT, resumedFromEventId TEXT
     );
     CREATE TABLE video_metadata (videoId TEXT PRIMARY KEY, categoryId TEXT, durationSeconds INTEGER);
+    CREATE TABLE today_review_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, anonymousId TEXT NOT NULL,
+      reviewDate TEXT NOT NULL, validVideoCount INTEGER
+    );
   `);
+  const addR = db.prepare(
+    "INSERT INTO today_review_versions (anonymousId, reviewDate, validVideoCount) VALUES (?,?,?)",
+  );
+  for (const r of reviews) addR.run(...r);
   const addP = db.prepare("INSERT INTO participants VALUES (?,?,?,?)");
   for (const [id, group, installDate, code = null] of participants) {
     addP.run(id, group, installDate, code);
@@ -414,6 +427,181 @@ describe("run — 한 사람 단위(두 기기·차수)", () => {
       [],
     );
     expect(() => run(db, { now })).toThrow("지문이 겹치는");
+  });
+});
+
+describe("run — 지연 오염 판정(본 연구 일정, 개입은 14일째부터)", () => {
+  const SCHEDULE = { totalDays: 42, daysPerPeriod: 7, baselineDays: 14 };
+  const day = (offset) => kstDay(INSTALL, offset);
+  let db;
+  afterEach(() => db?.close());
+
+  /** 사람별 요약을 지문으로 찾는 함수 */
+  const judge = (participants, events, reviews, now = new Date(atDay(50))) => {
+    db = makeDb(participants, events, { reviews });
+    const { participants: people } = run(db, {
+      groups: ["EXP", "CON", "TEST-EXP"],
+      now,
+      schedule: SCHEDULE,
+    });
+    return (id) => people.find((p) => p.participant === fingerprint(id));
+  };
+  const EXP = [["anon-e", "EXP", INSTALL, "VL-E"]];
+
+  it("그날 리뷰 마지막 판의 영상 수가 다시 센 수보다 적으면 지연 오염이다", () => {
+    const of = judge(
+      EXP,
+      [
+        ["anon-e", "v10", atDay(14)],
+        ["anon-e", "v20", atDay(14, "11:00:00")],
+      ],
+      [["anon-e", day(14), 1]],
+    );
+    expect(of("anon-e")).toMatchObject({
+      delayContaminated: true,
+      delayContaminatedDays: 1,
+    });
+  });
+
+  it("리뷰가 없던 날에 유효 기록이 있으면 0개로 보고 오염이다", () => {
+    const of = judge(EXP, [["anon-e", "v10", atDay(20)]], []);
+    expect(of("anon-e").delayContaminated).toBe(true);
+  });
+
+  it("마지막 판의 영상 수가 비어 있으면 앞 판 값을 쓰지 않고 0개로 본다", () => {
+    const of = judge(
+      EXP,
+      [["anon-e", "v10", atDay(20)]],
+      [
+        ["anon-e", day(20), 1],
+        ["anon-e", day(20), null],
+      ],
+    );
+    expect(of("anon-e").delayContaminated).toBe(true);
+  });
+
+  it("리뷰 수가 다시 센 수와 같거나 많으면 오염이 아니다", () => {
+    const of = judge(
+      EXP,
+      [
+        ["anon-e", "v10", atDay(14)],
+        ["anon-e", "v20", atDay(14, "11:00:00")],
+        ["anon-e", "v10", atDay(15)],
+      ],
+      [
+        ["anon-e", day(14), 2],
+        ["anon-e", day(15), 3],
+      ],
+    );
+    expect(of("anon-e")).toMatchObject({
+      delayContaminated: false,
+      delayContaminatedDays: 0,
+    });
+  });
+
+  it("그날 리뷰는 마지막 판만 본다", () => {
+    const twoVideos = (id) => [
+      [id, "v10", atDay(14)],
+      [id, "v20", atDay(14, "11:00:00")],
+    ];
+    const of = judge(
+      [
+        ["anon-up", "EXP", INSTALL, "VL-UP"],
+        ["anon-down", "EXP", INSTALL, "VL-DOWN"],
+      ],
+      [...twoVideos("anon-up"), ...twoVideos("anon-down")],
+      [
+        ["anon-up", day(14), 1],
+        ["anon-up", day(14), 2],
+        ["anon-down", day(14), 2],
+        ["anon-down", day(14), 1],
+      ],
+    );
+    expect(of("anon-up").delayContaminated).toBe(false);
+    expect(of("anon-down").delayContaminated).toBe(true);
+  });
+
+  it("시청 시간이 안 온 영상과 잠깐 본 영상은 다시 셀 때도 세지 않는다", () => {
+    const of = judge(
+      EXP,
+      [
+        ["anon-e", "v10", atDay(14), null],
+        ["anon-e", "v20", atDay(14, "11:00:00"), 5],
+      ],
+      [],
+    );
+    expect(of("anon-e").delayContaminated).toBe(false);
+  });
+
+  it("기준선 날과 아직 안 끝난 주의 날은 보지 않는다", () => {
+    // 22일째(4주째 둘째 날)면 3주까지 끝났다
+    const of = judge(
+      EXP,
+      [
+        ["anon-e", "v10", atDay(13)],
+        ["anon-e", "v10", atDay(20)],
+        ["anon-e", "v10", atDay(21)],
+      ],
+      [],
+      new Date(atDay(22)),
+    );
+    expect(of("anon-e").delayContaminatedDays).toBe(1);
+  });
+
+  it("날짜는 KST 시청 날짜로 맞춘다 — UTC로는 전날인 개입 첫날 00:30 기록도 그날 기록이다", () => {
+    const of = judge(
+      EXP,
+      [["anon-e", "v10", new Date(atDay(14, "00:30:00")).toISOString()]],
+      [["anon-e", day(13), 1]],
+    );
+    expect(of("anon-e").delayContaminatedDays).toBe(1);
+  });
+
+  it("대조군은 판정하지 않고, 사전 테스트 실험군은 판정한다", () => {
+    const of = judge(
+      [
+        ["anon-c", "CON", INSTALL, "VL-C"],
+        ["anon-t", "TEST-EXP", INSTALL, "VL-T"],
+      ],
+      [
+        ["anon-c", "v10", atDay(14)],
+        ["anon-t", "v10", atDay(14)],
+      ],
+      [],
+    );
+    expect(of("anon-c")).toMatchObject({
+      delayContaminated: null,
+      delayContaminatedDays: null,
+    });
+    expect(of("anon-t").delayContaminated).toBe(true);
+  });
+
+  it("두 기기 참여자는 기기마다 그 기기의 리뷰와 기록으로 비교하고, 같은 날은 한 번만 센다", () => {
+    const LATER = `${day(1)}T00:00:00+09:00`;
+    const of = judge(
+      [
+        ["anon-a1", "EXP", INSTALL, "VL-A"],
+        ["anon-a2", "EXP", LATER, "VL-A"],
+        ["anon-b1", "EXP", INSTALL, "VL-B"],
+        ["anon-b2", "EXP", LATER, "VL-B"],
+        ["anon-c1", "EXP", INSTALL, "VL-C"],
+        ["anon-c2", "EXP", LATER, "VL-C"],
+      ],
+      ["anon-a1", "anon-a2", "anon-b1", "anon-b2", "anon-c1", "anon-c2"].map(
+        (id) => [id, "v10", atDay(14)],
+      ),
+      [
+        // A: 기기마다 자기 기록을 다 담았다
+        ["anon-a1", day(14), 1],
+        ["anon-a2", day(14), 1],
+        // B: 두 번째 기기 리뷰가 없다
+        ["anon-b1", day(14), 1],
+        // C: 두 기기 모두 리뷰가 없다
+      ],
+    );
+    expect(of("anon-a1").delayContaminated).toBe(false);
+    expect(of("anon-b1").delayContaminatedDays).toBe(1);
+    expect(of("anon-c1").delayContaminatedDays).toBe(1);
   });
 });
 

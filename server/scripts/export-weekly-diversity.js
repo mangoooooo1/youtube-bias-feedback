@@ -13,6 +13,9 @@
  * 한 사람(참여 코드)이 두 기기로 등록했으면 기록을 합쳐 먼저 설치한 기기의 기간으로 나눈다(집단별 이탈 확인과 같은 규칙).
  * participant는 먼저 설치한 기기 ID의 지문이다. 차수(cohort)는 그 설치일이 든 주의 월요일이다.
  * 사람마다 기준선·개입기에서 weightedEntropy가 있는 기간 수를 함께 낸다. 중도 탈락 판정은 하지 않는다.
+ * 실험군은 지연 오염도 판정한다(H2 민감도 분석에서 뺄 참여자). 끝난 개입 기간의 날마다 기기(ID)별로,
+ * 그날 오늘 리뷰 마지막 판의 영상 수가 지금 기록으로 다시 센 수보다 적으면 오염된 날이다.
+ * 두 수 모두 시청 시간이 확인된 유효 영상 수(aggregateViewing의 confirmedCount)이고, 리뷰가 없던 날은 0개로 본다.
  *
  * 참여자는 지문으로만 출력한다. DB는 읽기 전용으로 연다.
  * 반출 파일은 평문으로 남기지 않는다. DB 키로 scrypt 키를 만들어 AES-256-GCM으로 암호화한 JSON 봉투로만 저장한다.
@@ -42,6 +45,10 @@ const {
 } = require("./compute-h2-measurement-sensitivity");
 const { cohortMonday } = require("./group-attrition-report");
 const { aggregateViewing } = require("../pipeline/viewing-aggregate");
+const { kstDateStr, dayFromInstall } = require("../pipeline/period-boundaries");
+
+// 오늘 리뷰를 보는 집단. 지연 오염은 이 집단만 판정한다
+const FEEDBACK_GROUPS = new Set(["EXP", "TEST-EXP"]);
 
 /** 한 기간의 영상 기록으로 주 분석 값과 민감도 조건별 값을 계산한다. 순수 함수. */
 function computePeriodExport(records) {
@@ -97,13 +104,18 @@ function loadPeople(db, groups) {
       (a, b) => Date.parse(a.installDate) - Date.parse(b.installDate),
     );
     const first = sorted[0];
+    const devices = sorted.map((r) => ({
+      anonymousId: r.anonymousId,
+      entries: loadEntries(db, r.anonymousId),
+    }));
     return {
       participant: fingerprint(first.anonymousId),
       groupCode: first.groupCode,
       cohort: cohortMonday(first.installDate),
       deviceCount: sorted.length,
       installDate: first.installDate,
-      entries: sorted.flatMap((r) => loadEntries(db, r.anonymousId)),
+      devices,
+      entries: devices.flatMap((d) => d.entries),
     };
   });
 }
@@ -111,6 +123,52 @@ function loadPeople(db, groups) {
 const scoredCount = (rows, isBaseline) =>
   rows.filter((r) => r.isBaseline === isBaseline && r.weightedEntropy !== null)
     .length;
+
+/** 끝난 개입 기간의 날짜(KST) */
+function interventionDates(rows, installDate, schedule) {
+  return rows
+    .filter((r) => r.isBaseline === 0)
+    .flatMap((r) =>
+      Array.from({ length: schedule.daysPerPeriod }, (_, k) =>
+        dayFromInstall(
+          installDate,
+          (r.periodIndex - 1) * schedule.daysPerPeriod + k,
+        ),
+      ),
+    );
+}
+
+/** ID의 날짜별 오늘 리뷰 마지막 판 영상 수 */
+function lastReviewCounts(db, anonymousId) {
+  const counts = new Map();
+  const versions = db
+    .prepare(
+      `SELECT reviewDate, validVideoCount FROM today_review_versions
+        WHERE anonymousId = ? ORDER BY id ASC`,
+    )
+    .all(anonymousId);
+  for (const v of versions) counts.set(v.reviewDate, v.validVideoCount ?? 0);
+  return counts;
+}
+
+/** 지연 오염된 날 수. 기기마다 그 기기의 리뷰와 기록으로 비교하고, 같은 날은 한 번만 센다 */
+function delayContaminatedDays(db, devices, dates) {
+  const contaminated = new Set();
+  for (const { anonymousId, entries } of devices) {
+    const reviewed = lastReviewCounts(db, anonymousId);
+    const byDate = new Map();
+    for (const e of entries) {
+      const date = kstDateStr(new Date(e.watchedAt));
+      if (!byDate.has(date)) byDate.set(date, []);
+      byDate.get(date).push(e);
+    }
+    for (const date of dates) {
+      const recount = aggregateViewing(byDate.get(date) ?? []).confirmedCount;
+      if ((reviewed.get(date) ?? 0) < recount) contaminated.add(date);
+    }
+  }
+  return contaminated.size;
+}
 
 /** 사람 × 끝난 기간 행과 사람별 요약 */
 function run(
@@ -127,6 +185,13 @@ function run(
       { now, schedule },
       computePeriodExport,
     ).map((row) => ({ participant, groupCode, cohort, ...row }));
+    const delayDays = FEEDBACK_GROUPS.has(groupCode)
+      ? delayContaminatedDays(
+          db,
+          person.devices,
+          interventionDates(own, person.installDate, schedule),
+        )
+      : null;
     participants.push({
       participant,
       groupCode,
@@ -134,6 +199,8 @@ function run(
       deviceCount,
       baselineScoredPeriods: scoredCount(own, 1),
       interventionScoredPeriods: scoredCount(own, 0),
+      delayContaminated: delayDays === null ? null : delayDays > 0,
+      delayContaminatedDays: delayDays,
     });
     rows.push(...own);
   }
