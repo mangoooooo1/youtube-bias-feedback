@@ -45,6 +45,13 @@ const {
 
 const DEFAULT_GROUPS = ["EXP", "CON"];
 
+// 기간 계산에 쓰는 일정. 테스트만 다른 일정을 넘긴다
+const STUDY_SCHEDULE = {
+  totalDays: TOTAL_DAYS,
+  daysPerPeriod: DAYS_PER_PERIOD,
+  baselineDays: BASELINE_DAYS,
+};
+
 const EXCLUSIONS = {
   directSearch: (e) => e.referrerType === "direct_search",
 };
@@ -74,13 +81,13 @@ function computePeriodSensitivity(records) {
 }
 
 /** 오늘(KST) 이전에 끝난 기간. 리뷰 생성과 같은 경계 계산을 쓴다 */
-function completedPeriods(installDate, now) {
+function completedPeriods(installDate, now, schedule = STUDY_SCHEDULE) {
   return pendingCompletedPeriods({
     installDate,
     existingIndexes: new Set(),
-    totalDays: TOTAL_DAYS,
-    daysPerPeriod: DAYS_PER_PERIOD,
-    baselineDays: BASELINE_DAYS,
+    totalDays: schedule.totalDays,
+    daysPerPeriod: schedule.daysPerPeriod,
+    baselineDays: schedule.baselineDays,
     now,
   });
 }
@@ -108,7 +115,11 @@ function loadEntries(db, anonymousId) {
  * 참여자 × 완료된 기간마다 computePeriod(그 기간 영상 기록)를 계산한 리포트.
  * 측정 정의 기준 민감도 분석(compute-h2-measurement-sensitivity.js)도 같은 틀을 쓴다.
  */
-function buildPeriodReport(db, { groups, now = new Date() }, computePeriod) {
+function buildPeriodReport(
+  db,
+  { groups, now = new Date(), schedule = STUDY_SCHEDULE },
+  computePeriod,
+) {
   const placeholders = groups.map(() => "?").join(",");
   const participants = db
     .prepare(
@@ -120,7 +131,7 @@ function buildPeriodReport(db, { groups, now = new Date() }, computePeriod) {
   const rows = [];
   for (const p of participants) {
     const entries = loadEntries(db, p.anonymousId);
-    for (const period of completedPeriods(p.installDate, now)) {
+    for (const period of completedPeriods(p.installDate, now, schedule)) {
       const inPeriod = entries.filter((e) => {
         const date = kstDateStr(new Date(e.watchedAt));
         return date >= period.periodStart && date <= period.periodEnd;
@@ -137,9 +148,9 @@ function buildPeriodReport(db, { groups, now = new Date() }, computePeriod) {
   return {
     generatedAt: now.toISOString(),
     groups,
-    totalDays: TOTAL_DAYS,
-    daysPerPeriod: DAYS_PER_PERIOD,
-    baselineDays: BASELINE_DAYS,
+    totalDays: schedule.totalDays,
+    daysPerPeriod: schedule.daysPerPeriod,
+    baselineDays: schedule.baselineDays,
     rows,
   };
 }
