@@ -2,13 +2,14 @@
  * 피드백 열람 횟수와 다양성 변화량의 관계 — 탐색적 분석
  *
  * "피드백 열람 횟수와 변화량의 관계(열람을 많이 한 참여자일수록 변화가 큰지)"를 확인한다.
- * 실험군(EXP/TEST-EXP)만 대상으로 한다. 대조군은 연구 종료 전까지 피드백을 받지 않으므로
- * "열람 횟수"라는 변수 자체가 존재하지 않는다.
+ * 실험군(EXP)만 대상으로 한다. 대조군은 연구 종료 전까지 피드백을 받지 않으므로
+ * "열람 횟수"라는 변수 자체가 존재하지 않는다. TEST-EXP는 내부 테스트 자료라 뺀다.
  *
- * 변화량은 참여자별 베이스라인 기간(period_reviews.isBaseline=1) 대비 가장 마지막으로
- * 완료된 개입기 기간의 entropy/weightedEntropy 차이로 정의한다. weightedEntropy는
- * 오클릭 필터 + 시청시간 가중이 적용된 2차 가설용 지표이므로 둘 다 함께
- * 보고해 1차 지표(entropy)만으로 내린 결론과 갈리는지 대조할 수 있게 한다.
+ * 변화량은 끝난 개입 기간들의 평균에서 기준선 기간(period_reviews.isBaseline=1)들의 평균을 뺀
+ * 값이다. 값이 없는 기간과 유효 시청 영상이 없는 기간은 평균에서 뺀다. 면담 후보 선정과 같은
+ * 정의다(period-entropy-change.js).
+ * weightedEntropy(오클릭 필터 + 시청 시간 가중, 1차 가설 지표)와 entropy(영상 개수 기준,
+ * 보조 지표)를 함께 보고해 두 지표의 결론이 갈리는지 대조할 수 있게 한다.
  *
  * 새 데이터 수집이나 본실험 코드 변경 없이 이미 저장된 sessions.feedbackViewedAt,
  * popup_events.pastDayReviewViews, period_reviews만 읽는다.
@@ -22,16 +23,24 @@
  * 포함하면 아직 entropyChange에 반영되지 않은 미래 시점의 열람이 상관계수에 섞여 시간 순서가
  * 어긋난다(예측변수가 결과변수 측정 구간 이후에 일어난 사건을 포함하게 됨).
  *
- * 사용: node server/scripts/compute-feedback-engagement-correlation.js
+ * 참여자는 지문으로만 출력한다. DB는 읽기 전용으로 연다.
+ *
+ * 사용:
+ *   node server/scripts/compute-feedback-engagement-correlation.js <DB 경로>
+ *   (DB 경로는 SOURCE_DB_PATH로도 지정 가능)
  */
 const fs = require("fs");
 const path = require("path");
+const Database = require("better-sqlite3-multiple-ciphers");
 
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
+const { fingerprint } = require("./fingerprint");
+const { periodEntropyChange } = require("./period-entropy-change");
 const { kstDateStr } = require("../pipeline/period-boundaries");
 
 const round3 = (x) => Math.round(x * 1000) / 1000;
+const roundOrNull = (x) => (x != null ? round3(x) : null);
 
 /** 피어슨 상관계수. n<2이거나 어느 한쪽 분산이 0이면(변화가 전혀 없는 표본) null을 반환한다. */
 function pearson(xs, ys) {
@@ -71,15 +80,10 @@ function countPastDayViews(events, periodEnd) {
     .reduce((sum, e) => sum + e.pastDayReviewViews, 0);
 }
 
-function main() {
-  // 모듈을 불러오는 것만으로 운영 DB를 열지 않도록 실행할 때 연다
-  const { db, initializeDB } = require("../db");
-  initializeDB();
-
+/** 실험군 참여자별 열람 수·변화량과 둘의 상관계수 */
+function run(db, { now = new Date() } = {}) {
   const participants = db
-    .prepare(
-      `SELECT anonymousId FROM participants WHERE group_code IN ('EXP', 'TEST-EXP')`,
-    )
+    .prepare(`SELECT anonymousId FROM participants WHERE group_code = 'EXP'`)
     .all();
   // 집계 COUNT가 아니라 개별 시각을 가져온다
   // lastIntervention.periodEnd 이전 열람만 세려면 JS 쪽에서 날짜 비교가 필요하다.
@@ -90,24 +94,21 @@ function main() {
     `SELECT openedAt, pastDayReviewViews FROM popup_events WHERE anonymousId = ?`,
   );
   const selectPeriods = db.prepare(
-    `SELECT periodIndex, periodEnd, isBaseline, entropy, weightedEntropy FROM period_reviews
+    `SELECT periodIndex, periodEnd, isBaseline, entropy, weightedEntropy, validVideoCount FROM period_reviews
      WHERE anonymousId = ? ORDER BY periodIndex ASC`,
   );
 
   const rows = [];
   let excludedNoInterventionPeriod = 0;
   for (const p of participants) {
-    const periods = selectPeriods.all(p.anonymousId);
-    const baseline = periods.find((r) => r.isBaseline === 1);
-    const interventionPeriods = periods.filter((r) => r.isBaseline === 0);
-    const lastIntervention =
-      interventionPeriods[interventionPeriods.length - 1];
+    const change = periodEntropyChange(selectPeriods.all(p.anonymousId));
     // 개입기가 아직 한 구간도 끝나지 않은 참여자는 "변화량"을 정의할 수 없어 제외한다
     // (아직 진행 중인 연구에서 당연히 발생 — 실패가 아니라 "표본 아직 미확보"로 기록).
-    if (!baseline || !lastIntervention) {
+    if (!change) {
       excludedNoInterventionPeriod++;
       continue;
     }
+    const { lastIntervention } = change;
 
     // viewCount는 lastIntervention.periodEnd 이전(그날 포함) 열람만 센다.
     const viewCount = selectViewedAt
@@ -121,33 +122,29 @@ function main() {
       selectPopupEvents.all(p.anonymousId),
       lastIntervention.periodEnd,
     );
-    const entropyChange =
-      lastIntervention.entropy != null && baseline.entropy != null
-        ? round3(lastIntervention.entropy - baseline.entropy)
-        : null;
-    const weightedEntropyChange =
-      lastIntervention.weightedEntropy != null &&
-      baseline.weightedEntropy != null
-        ? round3(lastIntervention.weightedEntropy - baseline.weightedEntropy)
-        : null;
-
     rows.push({
-      anonymousId: p.anonymousId,
+      participant: fingerprint(p.anonymousId),
       viewCount,
       pastDayViewCount,
       lastInterventionPeriodIndex: lastIntervention.periodIndex,
-      entropyChange,
-      weightedEntropyChange,
+      entropyChange: change.entropyChange,
+      weightedEntropyChange: change.weightedEntropyChange,
     });
   }
+  // 상관은 반올림 전 값으로 계산하고, 출력 행만 반올림한다
+  const toPublic = (r) => ({
+    ...r,
+    entropyChange: roundOrNull(r.entropyChange),
+    weightedEntropyChange: roundOrNull(r.weightedEntropyChange),
+  });
 
   const withEntropyChange = rows.filter((r) => r.entropyChange != null);
   const withWeightedChange = rows.filter(
     (r) => r.weightedEntropyChange != null,
   );
 
-  const report = {
-    generatedAt: new Date().toISOString(),
+  return {
+    generatedAt: now.toISOString(),
     note:
       "상관계수는 참여자 수가 적으면(파일럿 단계) 불안정할 수 있다 — 항상 n과 함께 해석할 것. " +
       "weightedEntropyChange는 sessions/period_reviews에 시청시간 데이터가 쌓이기 전(구버전 확장) " +
@@ -186,12 +183,43 @@ function main() {
         ),
       },
     },
-    rows,
+    rows: rows.map(toPublic),
   };
+}
 
-  db.close();
+/** 저장한 파일 경로를 돌려준다. 입력이 잘못되면 exitCode 1로 두고 null */
+function main({
+  argv = process.argv.slice(2),
+  env = process.env,
+  outDir = path.join(__dirname, "output"),
+} = {}) {
+  const dbPath = env.SOURCE_DB_PATH || argv[0];
+  const key = env.DB_ENCRYPTION_KEY;
+  if (!dbPath || !fs.existsSync(dbPath)) {
+    console.error(
+      `[feedback-engagement] DB 경로가 없거나 파일이 없습니다: ${dbPath}`,
+    );
+    process.exitCode = 1;
+    return null;
+  }
+  if (!key) {
+    console.error(
+      "[feedback-engagement] DB_ENCRYPTION_KEY 환경변수가 필요합니다.",
+    );
+    process.exitCode = 1;
+    return null;
+  }
 
-  const outDir = path.join(__dirname, "output");
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  let report;
+  try {
+    db.pragma("cipher = 'sqlcipher'");
+    db.key(Buffer.from(key));
+    report = run(db);
+  } finally {
+    db.close();
+  }
+
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(
     outDir,
@@ -199,10 +227,18 @@ function main() {
   );
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
   console.log(
-    `[feedback-engagement] 참여자 ${rows.length}명 처리 완료 — 저장됨: ${outPath}`,
+    `[feedback-engagement] 참여자 ${report.rows.length}명 처리 완료 — 저장됨: ${outPath}`,
   );
+  return outPath;
 }
 
-if (require.main === module) main();
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    console.error("[feedback-engagement] 스크립트 오류:", err.message);
+    process.exitCode = 1;
+  }
+}
 
-module.exports = { countPastDayViews, pearson };
+module.exports = { countPastDayViews, pearson, run, main };

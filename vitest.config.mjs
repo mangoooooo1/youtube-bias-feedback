@@ -64,11 +64,6 @@ export default defineConfig({
         "extension/config.example.js",
         // 배포 zip에서 빠지는 개발용 디자인 도구(release-extension.yml의 --exclude "studio/*")
         "extension/studio/**",
-        // 연구자가 필요할 때 수동으로 한 번씩 돌리는 분석 스크립트
-        // 프로덕션 파이프라인(cron)에서 호출되지 않아 자동 테스트 대상이 아니다.
-        "server/scripts/compute-referrer-composition-trend.js",
-        "server/scripts/compute-feedback-engagement-correlation.js",
-        "server/scripts/select-interview-candidates.js",
       ],
       // json(coverage-final.json)은 줄 매핑 점검(scripts/coverage-mapping-check.js)이 읽는다
       reporter: ["text", "json-summary", "json", "html"],

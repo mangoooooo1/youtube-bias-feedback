@@ -4,6 +4,7 @@
  * 제목 임베딩 클러스터링 검증 파일 설계에 필요한 실제 데이터 규모를 확인한다.
  * - 원본 백업 파일은 readonly로 연결해 절대 쓰지 않는다.
  * - 개별 제목·세션 원문은 어디에도 저장·출력하지 않고 집계 수치만 남긴다.
+ * - 참여자는 지문으로만 출력한다. 누구인지는 지문을 participant-lookup.js에 넣어 찾는다.
  *
  * 사용:
  *   SOURCE_DB_PATH="C:\viewlens-data\backups\first\youtube_bias-20260908-080002.db" \
@@ -21,6 +22,8 @@ const Database = require("better-sqlite3-multiple-ciphers");
 require("dotenv").config({
   path: path.join(__dirname, "..", "..", "server", ".env"),
 });
+
+const { fingerprint } = require("../../server/scripts/fingerprint");
 
 const SOURCE_DB_PATH = process.env.SOURCE_DB_PATH || process.argv[2];
 const DB_ENCRYPTION_KEY = process.env.DB_ENCRYPTION_KEY;
@@ -181,8 +184,8 @@ function main() {
 
   // ── 골드스탠다드 층화 추출 설계 (entropy × 카테고리 수 2차원) ──
   // videoCount가 MIN_VIDEO_COUNT_FOR_SAMPLING 미만인 세션은 richness가 구조적으로 낮아
-  // 제외한다(사용자와 논의 후 확정). 참여자 원문(제목 등)은 포함하지 않고 anonymousId·
-  // groupCode·집계 수치만 다룬다 — anonymousId는 연구 설계상 이미 가명처리된 식별자다.
+  // 제외한다(사용자와 논의 후 확정). 참여자 원문(제목 등)은 포함하지 않고 참여자 지문·
+  // groupCode·집계 수치만 출력한다.
   const candidateSessions = db
     .prepare(
       `
@@ -246,7 +249,7 @@ function main() {
   for (const s of enriched) {
     if (!byParticipant.has(s.anonymousId)) {
       byParticipant.set(s.anonymousId, {
-        anonymousId: s.anonymousId,
+        participant: fingerprint(s.anonymousId),
         groupCode: s.groupCode,
         isTestAccount: s.isTestAccount,
         sessionCount: 0,
