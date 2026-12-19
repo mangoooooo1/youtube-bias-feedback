@@ -17,9 +17,12 @@ const SCHEMA = `
   CREATE TABLE popup_events (anonymousId TEXT, openedAt TEXT, pastDayReviewViews INTEGER);
   CREATE TABLE period_reviews (
     anonymousId TEXT, periodIndex INTEGER, periodEnd TEXT, isBaseline INTEGER,
-    entropy REAL, weightedEntropy REAL
+    entropy REAL, weightedEntropy REAL, validVideoCount INTEGER
   );
 `;
+const INSERT_PERIOD = `INSERT INTO period_reviews
+  (anonymousId, periodIndex, periodEnd, isBaseline, entropy, weightedEntropy)
+  VALUES (?, ?, ?, ?, ?, ?)`;
 
 // 기준선·개입 기간 리뷰가 하나씩 끝났고, 개입 기간에 알림을 한 번 눌러 본 참여자
 function addParticipant(db, anonymousId, groupCode) {
@@ -27,9 +30,7 @@ function addParticipant(db, anonymousId, groupCode) {
     anonymousId,
     groupCode,
   );
-  const addPeriod = db.prepare(
-    "INSERT INTO period_reviews VALUES (?, ?, ?, ?, ?, ?)",
-  );
+  const addPeriod = db.prepare(INSERT_PERIOD);
   addPeriod.run(anonymousId, 1, "2026-09-04", 1, 1.0, 1.2);
   addPeriod.run(anonymousId, 2, "2026-09-08", 0, 1.5, 1.4);
   db.prepare("INSERT INTO sessions VALUES (?, ?)").run(
@@ -110,9 +111,7 @@ describe("run — 대상 집단과 참여자 표시", () => {
       "anon-multi",
       "EXP",
     );
-    const addPeriod = db.prepare(
-      "INSERT INTO period_reviews VALUES (?, ?, ?, ?, ?, ?)",
-    );
+    const addPeriod = db.prepare(INSERT_PERIOD);
     addPeriod.run("anon-multi", 1, "2026-09-07", 1, 1.0, 1.0);
     addPeriod.run("anon-multi", 2, "2026-09-14", 1, 2.0, 2.0);
     addPeriod.run("anon-multi", 3, "2026-09-21", 0, 2.0, 3.0);
@@ -134,6 +133,33 @@ describe("run — 대상 집단과 참여자 표시", () => {
       lastInterventionPeriodIndex: 4,
       entropyChange: 1,
       weightedEntropyChange: 2,
+    });
+  });
+
+  it("유효 시청 영상이 없는 기간은 DB에 entropy 0으로 있어도 평균에서 뺀다", () => {
+    db.prepare("INSERT INTO participants VALUES (?, ?)").run(
+      "anon-empty",
+      "EXP",
+    );
+    const addPeriod = db.prepare(
+      `INSERT INTO period_reviews
+        (anonymousId, periodIndex, periodEnd, isBaseline, entropy, weightedEntropy, validVideoCount)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    addPeriod.run("anon-empty", 1, "2026-09-07", 1, 1.0, 1.0, 5);
+    addPeriod.run("anon-empty", 2, "2026-09-14", 0, 0, null, 0);
+    addPeriod.run("anon-empty", 3, "2026-09-21", 0, 2.0, 2.0, 4);
+
+    const row = run(db).rows.find(
+      (r) => r.participant === fingerprint("anon-empty"),
+    );
+    expect(row).toEqual({
+      participant: fingerprint("anon-empty"),
+      viewCount: 0,
+      pastDayViewCount: 0,
+      lastInterventionPeriodIndex: 3,
+      entropyChange: 1,
+      weightedEntropyChange: 1,
     });
   });
 });

@@ -13,9 +13,12 @@ import { fingerprint } from "../../scripts/fingerprint.js";
 const SCHEMA = `
   CREATE TABLE participants (anonymousId TEXT, group_code TEXT);
   CREATE TABLE period_reviews (
-    anonymousId TEXT, periodIndex INTEGER, isBaseline INTEGER, entropy REAL, weightedEntropy REAL
+    anonymousId TEXT, periodIndex INTEGER, isBaseline INTEGER, entropy REAL, weightedEntropy REAL,
+    validVideoCount INTEGER
   );
 `;
+const INSERT_PERIOD = `INSERT INTO period_reviews
+  (anonymousId, periodIndex, isBaseline, entropy, weightedEntropy) VALUES (?, ?, ?, ?, ?)`;
 
 // 기준선 1구간(엔트로피 1.0)과 개입 1구간(lastEntropy)이 끝난 참여자. 시간 기준 값도 같게 둔다
 function addParticipant(db, anonymousId, groupCode, lastEntropy) {
@@ -23,9 +26,7 @@ function addParticipant(db, anonymousId, groupCode, lastEntropy) {
     anonymousId,
     groupCode,
   );
-  const addPeriod = db.prepare(
-    "INSERT INTO period_reviews VALUES (?, ?, ?, ?, ?)",
-  );
+  const addPeriod = db.prepare(INSERT_PERIOD);
   addPeriod.run(anonymousId, 1, 1, 1.0, 1.0);
   addPeriod.run(anonymousId, 2, 0, lastEntropy, lastEntropy);
 }
@@ -96,9 +97,7 @@ function addPeriods(db, anonymousId, groupCode, periods) {
     anonymousId,
     groupCode,
   );
-  const addPeriod = db.prepare(
-    "INSERT INTO period_reviews VALUES (?, ?, ?, ?, ?)",
-  );
+  const addPeriod = db.prepare(INSERT_PERIOD);
   for (const p of periods) addPeriod.run(anonymousId, ...p);
 }
 
@@ -170,6 +169,29 @@ describe("run — 변화량 정의와 정렬 기준", () => {
         entropyChange: 1,
         weightedEntropyChange: 2,
         lastInterventionPeriodIndex: 4,
+      },
+    ]);
+  });
+
+  it("유효 시청 영상이 없는 기간은 DB에 entropy 0으로 있어도 평균에서 뺀다", () => {
+    db.prepare("INSERT INTO participants VALUES (?, ?)").run(
+      "anon-empty",
+      "EXP",
+    );
+    const addPeriod = db.prepare(
+      `INSERT INTO period_reviews
+        (anonymousId, periodIndex, isBaseline, entropy, weightedEntropy, validVideoCount)
+        VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    addPeriod.run("anon-empty", 1, 1, 1.0, 1.0, 5);
+    addPeriod.run("anon-empty", 2, 0, 0, null, 0);
+    addPeriod.run("anon-empty", 3, 0, 2.0, 2.0, 4);
+    expect(run(db, { topN: 1 }).EXP.all).toEqual([
+      {
+        participant: fingerprint("anon-empty"),
+        entropyChange: 1,
+        weightedEntropyChange: 1,
+        lastInterventionPeriodIndex: 3,
       },
     ]);
   });
