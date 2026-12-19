@@ -164,6 +164,43 @@ describe("run — 대상 집단과 참여자 표시", () => {
   });
 });
 
+describe("run — 상관계수와 반올림", () => {
+  let db;
+  beforeEach(() => {
+    db = new Database(":memory:");
+    db.exec(SCHEMA);
+  });
+  afterEach(() => db.close());
+
+  it("상관계수는 반올림 전 변화량으로 계산하고, 참여자별 출력만 반올림한다", () => {
+    // 변화량 차이가 0.0005보다 작아 반올림하면 모두 0.1이 되는 세 참여자. 열람 수는 1, 2, 3
+    const addPeriod = db.prepare(INSERT_PERIOD);
+    const addView = db.prepare("INSERT INTO sessions VALUES (?, ?)");
+    [1.1001, 1.1002, 1.1003].forEach((after, i) => {
+      const id = `anon-${i + 1}`;
+      db.prepare("INSERT INTO participants VALUES (?, ?)").run(id, "EXP");
+      addPeriod.run(id, 1, "2026-09-07", 1, 1.0, 1.0);
+      addPeriod.run(id, 2, "2026-09-14", 0, after, after);
+      for (let v = 0; v <= i; v++) addView.run(id, "2026-09-10T03:00:00.000Z");
+    });
+
+    const report = run(db);
+    expect(report.pearson.viewCount_vs_entropyChange).toEqual({ n: 3, r: 1 });
+    expect(report.pearson.viewCount_vs_weightedEntropyChange).toEqual({
+      n: 3,
+      r: 1,
+    });
+    expect(report.rows.map((r) => [r.viewCount, r.entropyChange])).toEqual([
+      [1, 0.1],
+      [2, 0.1],
+      [3, 0.1],
+    ]);
+    expect(report.rows.every((r) => r.weightedEntropyChange === 0.1)).toBe(
+      true,
+    );
+  });
+});
+
 describe("main — 암호화 DB 파일로 실행", () => {
   const KEY = "test-key";
   let dir;
